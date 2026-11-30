@@ -125,20 +125,34 @@
       # with their own graph. Creation is refused here instead, which means the
       # graph has to be created first by a tailnet device addressing
       # http://logseq:8787 directly; the public name always passes through this
-      # proxy, even on the tailnet. The API description, the /api surface
-      # (semantic API and access tokens) and the admin routes are not part of a
-      # client's sync flow either.
+      # proxy, even on the tailnet. The API description and the admin routes stay
+      # hidden. /api/v1 has to remain reachable: the desktop client authenticates
+      # and moves graph data through it, so refusing it does not harden the edge,
+      # it just leaves every remote client staring at a blank graph. Everything
+      # under /api/v1 is graph-scoped: the service answers 404 for /api/v1/admin,
+      # /api/v1/openapi.json, /api/v1/users and the root e2ee routes, and the only
+      # route that creates anything is POST /graphs. The creation matcher names
+      # both spellings so a future /api/v1 twin cannot slip past it.
       "logseq.montycasa.com" = {
         protocol = "http";
         upstream = "http://logseq:8787";
         extraRoutes = ''
           @createGraph {
             method POST
-            path /graphs
+            path /graphs /api/v1/graphs
           }
           respond @createGraph 403
+          # Everything under /api/v1 is the client's surface and stays reachable.
+          # Any other /api path stays refused: that is where the semantic API and
+          # access-token routes would appear, and nothing answers there today
+          # (probed: /api, /api/graphs, /api/sync, /api/user, /api/v1x all 404), so
+          # this is a boundary against a future upstream addition, not a live route.
+          @apiOther {
+            path /api/*
+            not path /api/v1 /api/v1/*
+          }
+          respond @apiOther 404
           respond /openapi.json 404
-          respond /api/* 404
           respond /admin/* 404
 
           # Key-exchange bodies are a few KB. POST /e2ee/user-keys is the one
@@ -146,7 +160,7 @@
           # and the service reads a JSON body whole into a container capped at
           # 512 MiB. Sync batches keep the generous limit below; Caddy applies
           # the smaller limit where both match.
-          @smallJson path /e2ee /e2ee/*
+          @smallJson path /e2ee /e2ee/* /api/v1/e2ee /api/v1/e2ee/*
           request_body @smallJson {
             max_size 64KB
           }
