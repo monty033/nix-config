@@ -1126,11 +1126,10 @@ in
       # Auxiliary task assignments. minimax carries the background work at
       # M3.1 on every lane but one: title_generation runs on M2.7, which is
       # sufficient for a short label. Every lane also falls back to a different
-      # provider. Fallbacks are drawn from three
-      # models across two routes: MiMo 2.6 Flash where images or extracted
-      # pages are involved, DeepSeek V4.1 Flash over the reseller for the
-      # remaining lanes, and Claude Haiku on the two lanes that make a
-      # judgement — review and approval. Those two keep Claude because their
+      # provider. Fallbacks are drawn from three models across two routes: MiMo
+      # 2.6 Flash where images are involved, DeepSeek V4.1 Flash over the
+      # reseller for the remaining lanes, and Claude Haiku on the two lanes that
+      # make a judgement — review and approval. Those two keep Claude because their
       # answer decides something: a review sign-off, or whether a tool call is
       # auto-approved. Review's fallback drops from Opus to Haiku, which was
       # more subscription spend than a background lane justifies. Approval was
@@ -1140,19 +1139,18 @@ in
         provider = "minimax";
         model = "MiniMax-M3.1-Flash";
 
-        # The 1M context is what makes Hy4 the right primary for long pages, and
-        # it costs nothing while the promotion lasts. M3.1 on minimax is the
-        # fallback: a different provider, so a Go outage does not take the lane
-        # down with the primary. Same expiry as the vision lane, expected around
-        # 2026-11-30, and the same caveat: the lane either bills at paid rates or
-        # fails over, so the primary must be repointed either way. Lane effort
-        # high applies to that fallback too, rather than the low M3.1 ran before.
+        # The promotional route is gone from the catalogue, so the lane is back on
+        # M3.1, the model it used to fall back to. The fallback is DeepSeek V4.1
+        # Flash over the reseller, a different provider. Neither route has been
+        # measured for extraction, so the lane still needs a smoke after deploy.
+        # This lane is meant to see extracted text only, so image support is not a
+        # criterion. The lane's configured effort applies to that fallback too.
         web_extract = {
-          provider = "opencode-go";
-          model = "hy4-flash-free";
+          provider = "minimax";
+          model = "MiniMax-M3.1-Flash";
           reasoning_effort = "high";
           fallback_chain = [
-            { provider = "minimax"; model = "MiniMax-M3.1-Flash"; }
+            { provider = "opencode-go"; model = "deepseek-v4.1-flash"; }
           ];
         };
 
@@ -1216,22 +1214,22 @@ in
           ];
         };
 
-        # Vision runs on the free Hy4 flash promotion: image input plus a 1M
-        # context, and no cost while the promo lasts. Both this route and the
-        # M3.1 fallback must pass the post-deploy image smoke. The promotion is
-        # time-limited, announced 2026-11-16 for two weeks, so it is expected to
-        # end around 2026-11-30. Expiry does not fail over on its own: if the
-        # route keeps answering it simply starts billing at the paid rate, and if
-        # it stops the fallback takes over. Either way the primary has to be
-        # repointed, so treat that date as a task rather than a safety net.
-        # Note the lane effort applies to the fallback too, so M3.1 answers here
-        # at high rather than at the low it ran as the previous primary.
+        # Both auxiliary lanes ran on the free Hy4 flash promotion until it ended.
+        # Requests to that route now fail with "Model hy4-flash-free isn't included
+        # in OpenCode Go", and that arrives as a rejected request, so the lane
+        # errors out instead of falling back. The free spelling under another
+        # provider prefix answered "no image seen" for a real image read, so it is
+        # not a substitute. Both routes below passed that same image read, but the
+        # lane still needs its own post-deploy smoke: do not trust a route here
+        # because it is listed or because it is free.
+        # The lane's configured effort applies to the fallback as well; that is a
+        # setting, not something the probe measured.
         vision = {
-          provider = "opencode-go";
-          model = "hy4-flash-free";
+          provider = "minimax";
+          model = "MiniMax-M3.1-Flash";
           reasoning_effort = "high";
           fallback_chain = [
-            { provider = "minimax"; model = "MiniMax-M3.1-Flash"; }
+            { provider = "opencode-go"; model = "mimo-v2.6-flash"; }
           ];
         };
 
