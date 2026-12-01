@@ -148,6 +148,14 @@
         upstream = "192.168.86.133:28981";
       };
 
+      # Served on the LAN like the rest of the estate, and from off-network
+      # through the tailnet subnet route. The app itself only listens on the
+      # tailnet; this proxy is the single front door either way.
+      "mofi.montycasa.net" = {
+        protocol = "http";
+        upstream = "mofi:8000";
+      };
+
       "myspeed.montycasa.net" = {
         protocol = "http";
         upstream = "192.168.86.106:5216";

@@ -682,6 +682,12 @@
       modules = commonModules ++ [ ./hosts/nxc/endurain ];
     };
 
+    ## mofi ##
+    nixosConfigurations.mofi = nixpkgs.lib.nixosSystem {
+      specialArgs = { inherit inputs; };
+      modules = commonModules ++ [ ./hosts/nxc/mofi ];
+    };
+
     ## mealie ##
     nixosConfigurations.mealie = nixpkgs.lib.nixosSystem {
       specialArgs = { inherit inputs; };
