@@ -2244,6 +2244,61 @@ if __name__ == "__main__":
     };
   };
 
+  # The nightly restic backup used to run as a Hermes cron job: the agent opened
+  # a turn, ran the script and reported into a chat thread. That made the job
+  # protecting everything else depend on the agent being healthy, so a dead
+  # gateway stopped the backup and stopped the report of it. It runs from a timer
+  # now and writes a run record; hermes-host-watchdog reads that record and pages
+  # the owner when the last run failed or went stale, so the alerting survives
+  # the agent too and the bot credential stays in one place.
+  systemd.services.hermes-backup = {
+    description = "Nightly Hermes restic backup, recorded for the host watchdog";
+    serviceConfig = {
+      Type = "oneshot";
+      User = "hermes";
+      Group = "users";
+      # systemd does set HOME for a service from the user's passwd entry. It is
+      # named here because restic decides where its cache lives from it, and the
+      # unit should not depend on that being implicit.
+      Environment = [ "HOME=/var/lib/hermes" ];
+      ExecStart = "${pkgs.python3}/bin/python3 ${./files/hermes-backup-run.py}";
+      # A full backup plus `forget --prune` is I/O bound and can run long on a
+      # 70 GB repository; the default oneshot timeout is infinite, which would
+      # leave a wedged restic holding the repository lock until a human noticed.
+      TimeoutStartSec = "3h";
+      NoNewPrivileges = true;
+      PrivateTmp = true;
+      ProtectSystem = "strict";
+      # Read-write on the parent of cron-export, not on the export directory
+      # itself: the script does `rm -rf` and recreates that path every run, and
+      # a bind-mounted directory cannot be removed (EBUSY), which would abort
+      # the backup under `set -e`. The workspace is only read, and `strict`
+      # already covers it, but it is named so the intent survives a future
+      # relaxation of ProtectSystem. A leading `-` keeps a missing directory from
+      # failing the unit in its namespace setup before the backup can record
+      # anything.
+      ReadWritePaths = [
+        "-/var/lib/hermes/.hermes"
+        "-/var/lib/hermes/backups"
+        "-/var/lib/hermes/.cache"
+      ];
+      ReadOnlyPaths = [ "-/var/lib/hermes/workspace" ];
+      RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
+    };
+  };
+
+  systemd.timers.hermes-backup = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      # Half an hour after the 02:00 nightly jobs, so the backup is not competing
+      # with them for the same disk. Persistent catches up a missed run after a
+      # reboot or a night the host was off.
+      OnCalendar = "*-*-* 02:30:00";
+      Persistent = true;
+      Unit = "hermes-backup.service";
+    };
+  };
+
   systemd.tmpfiles.rules = [
     # The admin config layer written by hermes-managed-scope. `ReadWritePaths`
     # on a path that does not exist yet is ignored, so the directory must exist
