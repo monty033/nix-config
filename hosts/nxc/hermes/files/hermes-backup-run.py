@@ -35,8 +35,17 @@ from collections import deque
 BACKUP_SCRIPT = "/var/lib/hermes/backups/restic/run-backup.sh"
 STATE = "/var/lib/hermes/.hermes/state/hermes-backup.json"
 SNAPSHOT_ID = re.compile(r"snapshot ([0-9a-f]{8,64}) saved")
-ERROR_LINE = re.compile(r"(?i)\b(fatal|error|failed|failure|cannot|could not|"
-                        r"denied|refused|no such file)\b")
+# A line naming a cause, and a line that only tells the reader what to do about
+# it. restic ends a lock failure with "the `unlock` command can be used to remove
+# stale locks", so the last error-shaped line is often advice rather than the
+# reason, and an alert that quotes it says nothing about what went wrong.
+CAUSE_LINE = re.compile(r"(?i)(\bfatal\b|\bunable to\b|\balready locked\b|\bcannot\b|"
+                        r"\bcould not\b|\bdenied\b|\brefused\b|\bno such file\b|"
+                        r"\bfailure\b|\bfailed\b|\berror\b)")
+HINT_LINE = re.compile(r"(?i)(can be used to|you may want to|make sure that no other)")
+# Advice that opens the line is advice whatever it mentions: "hint: if this error
+# persists, run unlock" names an error yet explains nothing about this failure.
+ADVICE_START = re.compile(r"(?i)^\s*(hint|note|tip|suggestion)\b")
 ERROR_LIMIT = 400
 SIGTERM_EXIT = 143
 
@@ -84,22 +93,44 @@ def run(command: str, tail_lines: int) -> tuple[int, list[str], str | None]:
 
 
 def describe_failure(tail: list[str]) -> str | None:
-    """The last line that reads like an error, else the last real line.
+    """The line that names the cause, or the least useless line there is.
 
-    The tail is the end of the output, so the cause of the failure is at the
-    bottom: taking the first line returns whatever happened to land in the
-    window, which for a multi-step script is usually a progress banner.
+    The tail is the end of the output, so the cause sits near the bottom: taking
+    the first line returns whatever landed in the window, which for a multi-step
+    script is usually a progress banner.
+
+    The order matters. A line that opens with "Fatal:" is the strongest signal
+    restic gives, so it wins wherever it appears. Otherwise a line carrying cause
+    words is preferred, but not one that opens with advice: "hint: if this error
+    persists, run unlock" contains "error" and explains nothing. Advice trailing
+    a real cause ("error: index corrupt, you may want to run repair index") is
+    still a cause line. If every line is advice, the last one is returned, since
+    a hint about what to do is at least a starting point.
     """
-    lines = [line.strip() for line in tail if line.strip()]
-    if not lines:
+    body = [line.strip() for line in tail
+            if line.strip() and not line.strip().startswith("===")]
+    if not body:
         return None
-    for line in reversed(lines):
-        if ERROR_LINE.search(line):
-            return line[:ERROR_LIMIT]
-    for line in reversed(lines):
-        if not line.startswith("==="):
-            return line[:ERROR_LIMIT]
-    return None
+
+    fatal = [line for line in body if line.lower().startswith("fatal:")]
+    if fatal:
+        return fatal[-1][:ERROR_LIMIT]
+
+    causes = [line for line in body
+              if CAUSE_LINE.search(line) and not ADVICE_START.search(line)
+              and not HINT_LINE.search(line)]
+    if causes:
+        return causes[-1][:ERROR_LIMIT]
+
+    # A cause line that also carries advice, now that no cleaner one exists.
+    causes = [line for line in body
+              if CAUSE_LINE.search(line) and not ADVICE_START.search(line)]
+    if causes:
+        return causes[-1][:ERROR_LIMIT]
+
+    plain = [line for line in body
+             if not ADVICE_START.search(line) and not HINT_LINE.search(line)]
+    return (plain or body)[-1][:ERROR_LIMIT]
 
 
 def write_state(path: str, record: dict) -> None:
