@@ -1372,16 +1372,15 @@ in
         reasoning_effort = "medium";
         # Per-model reasoning override. Keys are model IDs (spelling-tolerant
         # resolver in hermes_constants.resolve_per_model_reasoning_effort).
-        # The default conversation model uses high, declared under both the
-        # platform-API ID it is routed as and the reseller ID the ocflash alias
-        # resolves to, so switching between those routes keeps the same effort.
+        # The default conversation model runs at medium, declared under both the
+        # reseller ID it is routed as and the platform-API spelling of the same
+        # weights, so switching between those routes does not change the effort.
         # Haiku's entry covers sessions that select Haiku directly; delegation
         # children take their effort from `delegation.reasoning_effort` above.
-        # The general route baseline remains medium.
         # Session-scoped /reasoning --session always wins for that session.
         reasoning_overrides = {
-          "deepseek-flash" = "high";
-          "deepseek-v4.1-flash" = "high";
+          "deepseek-flash" = "medium";
+          "deepseek-v4.1-flash" = "medium";
           "claude-haiku-5-5" = "high";
           "claude-sonnet-5-5" = "medium";
           "claude-opus-5-5[1m]" = "medium";
