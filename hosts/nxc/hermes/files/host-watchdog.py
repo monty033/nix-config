@@ -6,9 +6,18 @@ looks identical to a clean day, so this script watches the watcher. It runs from
 a systemd timer, not from cron and not from the agent, so a wedged gateway or a
 stalled cron thread cannot suppress its own alarm.
 
-Two signals:
+Three signals:
   * the notifier's heartbeat file, which goes stale when the loop stops;
-  * the gateway's /health endpoint, so a dead process is named as such.
+  * the gateway's /health endpoint, so a dead process is named as such;
+  * the nightly backup's run record, written by a systemd timer, so a failed or
+    stale backup is reported by the same path as everything else and the backup
+    needs no alerting code of its own.
+
+For the first window after a boot the backup signal is evaluated for explicit
+failure only. A reboot makes the last record look stale for reasons that have
+nothing to do with the backup, and the timer's Persistent=true catches the
+missed run a few minutes after boot, so a missing or old record there is not a
+finding. A record that says the run failed is reported whatever the uptime.
 
 Silent while healthy. One alert per problem kind per repeat window (6h by
 default), then one recovery message once the problems have stayed clear for two
@@ -20,8 +29,10 @@ while the host has been up less than one window, a heartbeat that predates this
 boot suppresses the alarm once, however stale it is -- a long shutdown must not
 page with a message blaming cron. The forgiven run is recorded, so a second boot
 with the same stale heartbeat reports normally and a dead collector pages within
-fifteen minutes; a fresh run re-arms the grace. A suppressed tick is never treated
-as healthy: it neither advances the recovery streak nor clears an open alert.
+fifteen minutes; a fresh run re-arms the grace. A tick that could not judge a
+signal -- a forgiven heartbeat, or a backup seen only through the boot-window
+exemption -- is never treated as healthy: it neither advances the recovery streak
+nor clears an open alert.
 A heartbeat up to five minutes in the future is tolerated as clock noise; past
 that it is reported, because a run stamped ahead of now cannot be trusted.
 
@@ -29,10 +40,10 @@ TELEGRAM_BOT_TOKEN comes from the systemd EnvironmentFile; the token is never
 printed. --dry-run prints the message instead of sending it and never writes the
 state file, so a hand run cannot silence or fake a real alarm.
 
-Flags: --skip-heartbeat / --skip-health isolate one signal (never both at once),
---health-url and --max-age-minutes retune the check, --repeat-hours sets the
-de-dup window. WATCHDOG_CHAT_ID, WATCHDOG_HEARTBEAT and WATCHDOG_STATE override
-the defaults.
+Flags: --skip-heartbeat / --skip-health / --skip-backup isolate one signal
+(never all three at once), --health-url and --max-age-minutes retune the check,
+--repeat-hours sets the de-dup window. WATCHDOG_CHAT_ID, WATCHDOG_HEARTBEAT,
+WATCHDOG_BACKUP and WATCHDOG_STATE override the defaults.
 """
 from __future__ import annotations
 
@@ -48,6 +59,8 @@ import urllib.request
 
 HEARTBEAT = os.environ.get("WATCHDOG_HEARTBEAT",
                            "/var/lib/hermes/.hermes/state/failure-triage-heartbeat.json")
+BACKUP = os.environ.get("WATCHDOG_BACKUP",
+                        "/var/lib/hermes/.hermes/state/hermes-backup.json")
 STATE = os.environ.get("WATCHDOG_STATE",
                        "/var/lib/hermes/.hermes/state/host-watchdog.json")
 HEALTH_URL = "http://127.0.0.1:8642/health"
@@ -57,7 +70,18 @@ FUTURE_TOLERANCE = 5.0    # minutes a clock may run ahead before it is a finding
 TOKEN_SHAPE = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
 WARMUP_MINUTES = 150.0    # set from --max-age-minutes at runtime
 ABSENT = "absent"         # grace marker for a heartbeat with no usable run
-KNOWN_KINDS = ("heartbeat", "gateway")
+# The nightly timer runs at 02:30 and the record only moves when a run ends, so
+# the previous record's age keeps growing while the next run is in progress. The
+# limit has to clear a day plus the unit's own three-hour timeout (and an hour
+# for a clock change), or a long backup would page about its own predecessor.
+BACKUP_MAX_AGE_MINUTES = 28 * 60
+KNOWN_KINDS = ("heartbeat", "gateway", "backup")
+# What a recovery message says for each kind, in the order it reads best.
+RECOVERED = {
+    "heartbeat": "the failure collector is reporting again",
+    "gateway": "the gateway answers",
+    "backup": "the nightly backup has recorded a good run",
+}
 
 
 def now() -> dt.datetime:
@@ -177,6 +201,53 @@ def heartbeat_problem(state: dict) -> tuple[str | None, bool, str | None]:
             f"(limit {WARMUP_MINUTES:.0f}) — cron failures are not being reported"), False, None
 
 
+def backup_problem(allow_stale: bool = True) -> tuple[str | None, bool]:
+    """Return (problem description, exempted) for the nightly backup.
+
+    A failed run is reported ahead of an old one: after a failure the record is
+    fresh, so a staleness test alone would go quiet exactly when the backup is
+    broken.
+
+    allow_stale is False for the first window after a boot, where an old or
+    missing record is explained by the reboot and the timer's catch-up run. In
+    that window the two staleness cases return exempted=True so the caller does
+    not count the tick as healthy -- but a fresh good record is still a real
+    clean look, and an explicit failure is still reported, so a reboot cannot
+    hide a broken backup or delay an unrelated recovery message.
+    """
+    if not os.path.exists(BACKUP):
+        if not allow_stale:
+            return None, True
+        return (f"no backup record at {BACKUP} — the nightly backup has "
+                f"recorded no run", False)
+    data = load_json(BACKUP)
+    if not data:
+        return f"backup record at {BACKUP} is unreadable or empty", False
+
+    # Age is measured from the scheduled start: `finished` moves with how long a
+    # run took, which would make a fixed limit mean different things per night.
+    started = parse_ts(data.get("started")) or parse_ts(data.get("finished"))
+    if started is None:
+        return f"backup record at {BACKUP} has no usable timestamp", False
+    age_min = (now() - started).total_seconds() / 60
+    if age_min < -FUTURE_TOLERANCE:
+        return (f"backup record at {BACKUP} is {-age_min:.0f} min in the "
+                f"future", False)
+
+    if data.get("ok") is not True:
+        cause = data.get("error")
+        detail = f": {cause}" if isinstance(cause, str) and cause.strip() else ""
+        return (f"the nightly backup failed (exit {data.get('exit_code')}) "
+                f"{age_min / 60:.1f}h ago{detail}", False)
+
+    if age_min > BACKUP_MAX_AGE_MINUTES:
+        if not allow_stale:
+            return None, True
+        return (f"the nightly backup last succeeded {age_min / 60:.1f}h ago "
+                f"(limit {BACKUP_MAX_AGE_MINUTES / 60:.0f}h)", False)
+    return None, False
+
+
 def gateway_problem(url: str) -> str | None:
     try:
         with urllib.request.urlopen(url, timeout=8) as resp:
@@ -224,12 +295,14 @@ def clean_alerted(raw) -> dict[str, dt.datetime]:
 
 
 def recovery_text(alerted: dict[str, dt.datetime]) -> str:
-    if set(alerted) == {"gateway"}:
-        return "Hermes is back: the gateway answers."
-    if set(alerted) == {"heartbeat"}:
-        return "Hermes is back: the failure collector is reporting again."
-    return ("Hermes is back: the failure collector is reporting again and the "
-            "gateway answers.")
+    """One sentence naming each kind that has come back."""
+    order = ("heartbeat", "gateway", "backup")
+    parts = [RECOVERED[kind] for kind in order if kind in alerted]
+    if not parts:
+        parts = [RECOVERED["heartbeat"]]
+    if len(parts) == 1:
+        return f"Hermes is back: {parts[0]}."
+    return f"Hermes is back: {', '.join(parts[:-1])} and {parts[-1]}."
 
 
 def write_state(alerted: dict[str, dt.datetime], streak: int, current: dt.datetime,
@@ -251,17 +324,18 @@ def main() -> int:
     ap.add_argument("--repeat-hours", type=float, default=6.0)
     ap.add_argument("--skip-heartbeat", action="store_true")
     ap.add_argument("--skip-health", action="store_true")
+    ap.add_argument("--skip-backup", action="store_true")
     args = ap.parse_args()
-    if args.skip_heartbeat and args.skip_health:
-        # Both signals off reads as "always healthy", which could clear a real
+    if args.skip_heartbeat and args.skip_health and args.skip_backup:
+        # Every signal off reads as "always healthy", which could clear a real
         # alert and announce a recovery nothing verified. Refuse.
-        print("refusing to skip both signals", file=sys.stderr)
+        print("refusing to skip every signal", file=sys.stderr)
         return 4
     WARMUP_MINUTES = args.max_age_minutes
 
     state = load_json(STATE)
     # Unknown ledger keys can never be evaluated, so they would block a recovery
-    # announcement forever; the ledger only ever holds the two real signals.
+    # announcement forever; the ledger only ever holds the real signals.
     alerted = {k: v for k, v in clean_alerted(state.get("alerted")).items()
                if k in KNOWN_KINDS}
     raw_streak = state.get("healthy_streak")
@@ -283,19 +357,34 @@ def main() -> int:
         found_gw = gateway_problem(args.health_url)
         if found_gw:
             problems["gateway"] = found_gw
+    # A reboot makes the last backup record look stale for a reason that has
+    # nothing to do with the backup, and the timer's Persistent=true catch-up run
+    # lands minutes after boot. Inside that window only an explicit failure is
+    # reported.
+    up = uptime_minutes()
+    backup_ready = up is None or up >= WARMUP_MINUTES
+    backup_exempted = False
+    if not args.skip_backup:
+        found_bk, bk_exempt = backup_problem(allow_stale=backup_ready)
+        if found_bk:
+            problems["backup"] = found_bk
+            evaluated.add("backup")
+        elif bk_exempt:
+            # An absent or stale record inside the boot window proves nothing, so
+            # this tick is exempted rather than evaluated and does not count as
+            # healthy. A fresh good record still counts.
+            backup_exempted = True
+        else:
+            evaluated.add("backup")
 
     # The recovery decision needs the alert set as it stood *before* anything is
     # pruned: pruning first would empty the very set the announcement reports on.
     was_alerting = dict(alerted)
 
-    # Prune only what this run actually checked and found healthy. A forgiven
-    # heartbeat tick is no evidence that anything is fine, so it prunes nothing;
-    # an unchecked signal keeps its alert.
-    healthy_kinds = evaluated - set(problems)
-    if not suppressed:
-        for kind in list(alerted):
-            if kind in healthy_kinds:
-                del alerted[kind]
+    # Pruning happens only after a recovery announcement goes out, below. Clearing
+    # a recovered kind here instead would erase its de-dup entry and its place in
+    # the ledger while another kind is still broken, so that kind would re-page on
+    # its next flap and never be announced as recovered.
 
     # A fresh heartbeat re-arms the grace; a suppressed tick spends it.
     if suppressed and grace_used:
@@ -306,7 +395,7 @@ def main() -> int:
         next_grace = stored_grace
 
     if not problems:
-        healthy_tick = not suppressed
+        healthy_tick = not suppressed and not backup_exempted
         streak = streak + 1 if healthy_tick else 0
         # Recovery pending: everything is healthy, an alert is still open, and
         # every open kind was actually checked. The ledger is held until the
