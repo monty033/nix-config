@@ -10,11 +10,11 @@
 let
   # Bump deliberately, with the tests for that commit green: the deployment
   # is the artifact, so the pin is the release.
-  mofiRev = "6955b29e28824759b9168a14a88b9a06bc6a2744";
+  mofiRev = "377610dae1918c46f791d89c0f51e3c818151eca";
 
   mofiSrc = pkgs.fetchzip {
     url = "https://git.montycasa.net/patrick/mofi/archive/${mofiRev}.tar.gz";
-    sha256 = "sha256-B2sKcpld1+dVpT5lssOki6WvyO5h2KDAC36KZYU+wsw=";
+    sha256 = "sha256-PrNkzt+qJCdsXjm19eNS9p+DHrcvBDhW7IxSVLZVyRI=";
   };
 
   # Runtime dependencies come from the pinned nixpkgs, not from pip: the
@@ -61,6 +61,64 @@ let
   };
 
   manage = "${pythonEnv}/bin/python manage.py";
+
+  # Identifies the artifact, not the database state. The dump key must not
+  # change when a partial run leaves a different set of migrations pending, or a
+  # restart would dump the half-migrated database and push the good dump out of
+  # the retention window. It changes when the app or its runtime does.
+  artifactKey = builtins.substring 0 12 (builtins.hashString "sha256" "${mofiSrc}${pythonEnv}");
+
+  # A migration rewrites columns, and the previous release cannot run against
+  # the new schema, so the dump taken before `migrate` is the only real rollback.
+  # It is taken only when something is pending, and only once per artifact. The
+  # script prints the file it wrote, so the journal names the dump to restore.
+  #
+  # Rolling back, by hand, in this order — the order matters, because switching
+  # first would start the old code against the new schema:
+  #   1. systemctl stop mofi
+  #   2. as root: pct exec/runuser to the postgres superuser, then
+  #        dropdb mofi && createdb -O mofi mofi
+  #      (an empty database, not `pg_restore --clean`: the dump predates tables
+  #      this release created, so --clean cannot drop them and the restore ends
+  #      up half-applied)
+  #   3. as user mofi: pg_restore -h /run/postgresql -U mofi --no-owner \
+  #        -d mofi /var/lib/mofi/backups/<file named in the journal>
+  #   4. repin to the previous release and switch — that starts the unit
+  #   5. delete the dump you restored, or a later redeploy of this artifact will
+  #      reuse it instead of taking a fresh one
+  preMigrateDump = pkgs.writeShellScript "mofi-pre-migrate-dump" ''
+    set -eu
+    umask 077
+    dir=/var/lib/mofi/backups
+    target="$dir/pre-migrate-${artifactKey}.dump"
+    mkdir -p "$dir"
+
+    # A dump interrupted mid-write leaves this behind; it is never a backup.
+    rm -f "$dir"/*.dump.part
+
+    # Nothing pending means nothing to protect against. A plan that cannot be
+    # produced is not "nothing pending": fail the unit rather than migrate
+    # unprotected, and let the reason reach the journal.
+    plan=$(${manage} migrate --plan)
+    case "$plan" in
+      *"No planned migration operations"*) echo "nothing pending; no dump taken"; exit 0 ;;
+    esac
+
+    if [ -e "$target" ]; then
+      echo "dump for this artifact already exists at $target; keeping it"
+      exit 0
+    fi
+
+    ${config.services.postgresql.package}/bin/pg_dump \
+      -h /run/postgresql -U mofi -d mofi -Fc -f "$target.part"
+    mv "$target.part" "$target"
+    echo "pre-migrate dump written to $target"
+
+    # Keep the ten most recent dumps other than this one.
+    ls -1t "$dir"/pre-migrate-*.dump 2>/dev/null \
+      | grep -vF "$(basename "$target")" \
+      | tail -n +11 | xargs -r rm -f || true
+  '';
 in
 {
   imports = [
@@ -156,7 +214,10 @@ in
       # without it, which is the intended failure.
       EnvironmentFile = config.sops.secrets."mofi-env".path;
 
-      ExecStartPre = "${manage} migrate --noinput";
+      ExecStartPre = [
+        preMigrateDump
+        "${manage} migrate --noinput"
+      ];
       ExecStart = lib.concatStringsSep " " [
         "${pythonEnv}/bin/gunicorn"
         "config.wsgi:application"
