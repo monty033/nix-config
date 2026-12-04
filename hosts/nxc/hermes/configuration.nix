@@ -49,6 +49,83 @@ let
     ];
   });
 
+  # One-word client for the server above. The CLI accepts `--server` only after
+  # the deepest subcommand, so the wrapper places it there and supplies the
+  # password from the same sops secret the unit reads. Commands that would start
+  # a second server of their own are refused rather than quietly forking.
+  opencode-hermes = pkgs.writeShellApplication {
+    name = "opencode-hermes";
+    runtimeInputs = [ pkgs.gnused ];
+    text = ''
+      url="http://${hermesTailscaleIp}:4096"
+      env_file="/run/secrets/opencode-server-env"
+      oc="${opencode-v2}/bin/opencode"
+
+      if [ ! -r "$env_file" ]; then
+        echo "opencode-hermes: cannot read $env_file" >&2
+        exit 1
+      fi
+      OPENCODE_PASSWORD="$(sed -n 's/^OPENCODE_SERVER_PASSWORD=//p' "$env_file")"
+      if [ -z "$OPENCODE_PASSWORD" ]; then
+        echo "opencode-hermes: the server password is empty" >&2
+        exit 1
+      fi
+      export OPENCODE_PASSWORD
+
+      case "''${1:-}" in
+        "")
+          exec "$oc" --server "$url"
+          ;;
+        -*)
+          # Root flags are accepted at the root, which is the deepest command for
+          # them. Any other leading flag is refused, because leaving --server at
+          # the root above a subcommand silently uses a private server instead of
+          # the shared one.
+          case "$1" in
+            -c|--continue|-s|--session|--prompt|--auto|-h|--help|-v|--version)
+              exec "$oc" --server "$url" "$@"
+              ;;
+          esac
+          echo "opencode-hermes: put flags after the subcommand, e.g. 'session list --format json'" >&2
+          exit 2
+          ;;
+        service|serve|pair|acp|mcp|plugin|upgrade|update|uninstall|debug)
+          echo "opencode-hermes: '$1' is a local command and takes no --server; run it without the wrapper" >&2
+          exit 2
+          ;;
+        session|auth)
+          if [ "$#" -lt 2 ]; then
+            echo "opencode-hermes: '$1' needs a subcommand, e.g. '$1 list'" >&2
+            exit 2
+          fi
+          if [ "''${2#-}" != "$2" ]; then
+            echo "opencode-hermes: put flags after the subcommand, e.g. '$1 list --format json'" >&2
+            exit 2
+          fi
+          group=$1 sub=$2
+          shift 2
+          exec "$oc" "$group" "$sub" --server "$url" "$@"
+          ;;
+        *)
+          # A lone path argument means the TUI in that directory; only treat it
+          # as one when it looks like a path, so `models` still means the verb.
+          if [ "$#" -eq 1 ]; then
+            case "$1" in
+              */*)
+                if [ -d "$1" ]; then
+                  exec "$oc" --server "$url" "$1"
+                fi
+                ;;
+            esac
+          fi
+          cmd=$1
+          shift
+          exec "$oc" "$cmd" --server "$url" "$@"
+          ;;
+      esac
+    '';
+  };
+
 
 
   # Appends one counts-only line when a calendar unit fails. systemd passes the
@@ -703,6 +780,7 @@ in
     claudeCodeForHermes
     pkgs-unstable.codex
     opencode-v2
+    opencode-hermes
     opencode-api
     oc-tier
     antigravity-cli
@@ -2354,6 +2432,15 @@ if __name__ == "__main__":
     "z /var/lib/hermes/.hermes/mnemosyne/data/shared/mnemosyne.db 0600 hermes users -"
     "z /var/lib/hermes/.hermes/mnemosyne/data/shared/mnemosyne.db-wal 0600 hermes users -"
     "z /var/lib/hermes/.hermes/mnemosyne/data/shared/mnemosyne.db-shm 0600 hermes users -"
+    # The opencode-server unit owns the Tailscale address and port. The CLI's own
+    # managed service reads its address, port and password from this file; when
+    # it pointed at the unit's address it started a second server on the same
+    # port, and the unit crash-looped (18,764 restarts). `disabled` makes plain
+    # CLI commands run a private temporary server instead of binding a port, and
+    # drops the stale password that was in the file. This is a reset, not a
+    # guarantee: `opencode service set ...` rewrites the file until the next
+    # activation. The wrapper in environment.systemPackages refuses that verb.
+    ''f+ /var/lib/hermes/.config/opencode/service.json 0600 hermes users - {"disabled":true}''
   ];
 
 
