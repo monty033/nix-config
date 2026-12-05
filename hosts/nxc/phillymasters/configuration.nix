@@ -1,4 +1,4 @@
-{ config, pkgs, modulesPath, ... }:
+{ config, lib, pkgs, modulesPath, ... }:
 
 {
   imports = [
@@ -32,6 +32,111 @@
   extra-services.host-checkin.enable = true;
 
   services.openssh.enable = true;
+
+  # The mail key lives in one sops entry: either the bare ZeptoMail send token or
+  # a `ZEPTOMAIL_API_KEY=...` line, whichever shape was pasted. The launcher
+  # reads it as data and exports it, so the key never appears in a unit file or in
+  # the Nix store. Everything that is not a secret — provider, sender, endpoint —
+  # is configuration below, where it can be read and reviewed.
+  sops.secrets."philly-masters-env" = {
+    owner = "philly-masters";
+    mode = "0400";
+  };
+
+  # The bucket key is a different secret and reaches a different process. Only
+  # Litestream reads it; the application's unit still gets nothing but its own
+  # mail key, so a bug in the app cannot reach the backups and a backup restore
+  # cannot reach the mail sender. Two fields, exactly what the litestream
+  # config below expands.
+  sops.secrets."philly-masters-litestream-env" = {
+    owner = "philly-masters";
+    mode = "0400";
+  };
+
+  # Continuous replication of the one file that matters. Litestream reads the
+  # database beside the running app and ships committed pages to Backblaze, so a
+  # lost host loses at most the last sync rather than the season.
+  #
+  # The bucket and its location are configuration, not secrets, and are written
+  # here where they can be read. The account key is not: the config holds only
+  # placeholders, expanded by Litestream from the environment file above.
+  #
+  # The upstream module runs this as its own `litestream` user. That user cannot
+  # read a database in a 0750 directory owned by the app, and widening the
+  # directory to compensate would expose the file to everything on the host. The
+  # unit therefore runs as the application user: same privilege, no widening.
+  services.litestream = {
+    enable = true;
+    environmentFile = config.sops.secrets."philly-masters-litestream-env".path;
+    settings = {
+      dbs = [
+        {
+          path = "/var/lib/philly-masters/pool.sqlite";
+          replicas = [
+            {
+              type = "s3";
+              bucket = "philly-masters-litestream";
+              path = "philly-masters";
+              endpoint = "s3.us-east-005.backblazeb2.com";
+              region = "us-east-005";
+              access-key-id = "\${LITESTREAM_ACCESS_KEY_ID}";
+              secret-access-key = "\${LITESTREAM_SECRET_ACCESS_KEY}";
+            }
+          ];
+        }
+      ];
+    };
+  };
+
+  systemd.services.litestream = {
+    serviceConfig = {
+      User = lib.mkForce "philly-masters";
+      Group = lib.mkForce "philly-masters";
+      StateDirectory = "philly-masters";
+      StateDirectoryMode = "0750";
+    };
+    wants = [ "network-online.target" "sops-install-secrets.service" ];
+    after = [ "network-online.target" "sops-install-secrets.service" ];
+  };
+
+  # A rebuilt host, or a container created from scratch, starts with no database.
+  # This pulls the newest copy down before either the app or replication starts,
+  # and does nothing at all when a database is already there — which is also why
+  # it is safe on every boot, not just the first.
+  #
+  # Both exits are tolerated as "nothing to do": a database that exists
+  # (`-if-db-not-exists`) and a bucket that has never been written to
+  # (`-if-replica-exists`). Anything else stops the boot loudly rather than
+  # letting the app create an empty season beside a good replica.
+  systemd.services.litestream-restore = {
+    description = "Restore the Philly Masters database from the replica when absent";
+    wantedBy = [ "litestream.service" "philly-masters.service" ];
+    before = [ "litestream.service" "philly-masters.service" ];
+    wants = [ "network-online.target" "sops-install-secrets.service" ];
+    after = [ "network-online.target" "sops-install-secrets.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      User = "philly-masters";
+      Group = "philly-masters";
+      StateDirectory = "philly-masters";
+      StateDirectoryMode = "0750";
+      EnvironmentFile = config.sops.secrets."philly-masters-litestream-env".path;
+      ExecStart = "${pkgs.litestream}/bin/litestream restore -if-db-not-exists -if-replica-exists -integrity-check quick -config /etc/litestream.yml /var/lib/philly-masters/pool.sqlite";
+      NoNewPrivileges = true;
+      PrivateTmp = true;
+      ProtectHome = true;
+    };
+  };
+
+  # The application comes up last: after sops has written both keys, and after a
+  # restore has had its chance. Ordered rather than merely declared, because the
+  # app creates an empty database on first start, and an empty database is
+  # indistinguishable from a fresh season once it exists.
+  systemd.services.philly-masters = {
+    after = [ "litestream-restore.service" "sops-install-secrets.service" ];
+    wants = [ "litestream-restore.service" "sops-install-secrets.service" ];
+  };
 
   # The reverse proxy on bifrost will reach this port over the tailnet once the
   # vhost is switched, and it is the only thing that may. The server binds every
@@ -92,5 +197,17 @@
     port = 3440;
     publicOrigin = "https://phillymasters.montycasa.com";
     adminEmails = [ "patrick@montycasa.com" "andrew-placeholder@example.com" ];
+    # Real mail from the day this host exists, rather than the demo outbox: the
+    # LXC is where sign-in links have to be deliverable, so the switch and the
+    # key are part of standing it up rather than a later edit.
+    email = {
+      provider = "zeptomail";
+      fromAddress = "no-reply@phillymasters.win";
+      fromName = "Philly Masters";
+      # The key was issued in ZeptoMail's current console, which sends to the
+      # cpaas host rather than the older api.zeptomail.com default.
+      endpoint = "https://cpaas.zoho.com/v1.1/email";
+      apiKeyFile = config.sops.secrets."philly-masters-env".path;
+    };
   };
 }
