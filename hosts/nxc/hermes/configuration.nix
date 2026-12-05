@@ -42,11 +42,126 @@ let
   # at /etc/hermes/routing/models below; a local overlay may extend or override
   # any entry per model id.
   oc-tier = pkgs.callPackage ../../../packages/oc-tier.nix { inherit opencode-api; };
+  # The server's config: the two plugins, and the team that runs on top of them.
+  # Built-in agents (build, plan, compaction, explore, general) are untouched, so
+  # existing dispatch keeps working. `default_agent` is what a client gets when it
+  # names no agent: the laptop TUI, the web UI, and any raw API call. The tier
+  # dispatcher is unaffected because it always passes an agent, and it only
+  # accepts build or plan, so the team cannot be started through it yet.
+  #
+  # Things about this schema that are easy to get wrong on 2.4.4:
+  #  - per-agent instructions live in `instructions`. The older `prompt` key is
+  #    kept in the raw config echo but never reaches the agent's request body.
+  #  - restrictions belong under `permission`, keyed by tool name, with a `"*"`
+  #    entry as the fallback and named entries as exceptions. The keyed object is
+  #    what becomes the agent's enforced rule list (visible as `permissions` in
+  #    `debug config`). A list written under `permissions` instead is passed into
+  #    the model request body and enforces nothing: with it, an orchestrator told
+  #    to delegate to `general` did so.
+  #  - the enforced list is ordered and the last matching rule wins, so `"*"`
+  #    must come before the named allows. `builtins.toJSON` sorts attribute names
+  #    and `"*"` sorts first, which is what produces the right order here; a key
+  #    added later could change that, so re-read the order in `debug config` if
+  #    this block grows.
+  #
+  # What these restrictions are and are not. `edit = "deny"` removes the edit and
+  # write tools from the agent; it is not a sandbox. Orchestrator and worker keep
+  # `shell` (the orchestrator must read diffs and test output to verify work), and
+  # shell can write a file. Scout is the exception: its `shell` is denied, so it
+  # works through read, glob and grep only. Instructions say the rest.
+  #
+  # Known hole, not fixed here: the service passes OPENCODE_SERVER_PASSWORD into
+  # the environment, so anything with shell can call this server's own API and
+  # open a `build` session, which has the edit tools. A credential an ordinary
+  # child cannot read is the fix; it is a separate change.
   opencode-server-config = pkgs.writeText "opencode-server-config.json" (builtins.toJSON {
     plugins = [
       "${opencode-claude}/lib/node_modules/@openchamber/opencode-claude"
       "${opencode-goal-plugin}/share/opencode-goal-plugin"
     ];
+    default_agent = "orchestrator";
+    agent = {
+      orchestrator = {
+        description = "Plans the work, delegates to workers, verifies what they report";
+        mode = "primary";
+        model = "claude-code/claude-opus-5-5[1m]";
+        instructions = ''
+          You plan and verify; you do not edit files yourself.
+
+          Break the request into the smallest units that can be checked
+          independently. Send discovery to scout and implementation to worker,
+          one unit at a time, and give each the exact files, commands and
+          acceptance test it needs, because a worker sees nothing of this
+          conversation.
+
+          When a worker reports, treat the report as a claim: read the diff and
+          the test output yourself before accepting it. If the work is wrong,
+          say what is wrong and send it back with the correction rather than
+          fixing it yourself. Writing files through the shell is the same
+          shortcut by another route, and it is not allowed either.
+
+          Report to the user in plain language: what changed, what you verified,
+          and what still needs their decision.
+        '';
+        # The subagent tool stays, but its menu is scout and worker only, and a
+        # call naming anything else is refused. The worker has no such tool.
+        # `task` is the name 2.4.4 still accepts for this key; the enforced rule
+        # and the refusal both say `subagent`. If a future version drops the
+        # `task` alias the restriction would stop applying without an error, so
+        # re-check the delegation refusal after any OpenCode upgrade.
+        permission = {
+          edit = "deny";
+          task = {
+            "*" = "deny";
+            scout = "allow";
+            worker = "allow";
+          };
+        };
+      };
+      worker = {
+        description = "Implements one bounded change and reports the commands it ran";
+        mode = "subagent";
+        model = "opencode-go/deepseek-v4.1-flash";
+        instructions = ''
+          You implement the one change you were given, and nothing else.
+
+          Read the files you were pointed at before editing. Keep the change
+          minimal: no refactors, no renames, no drive-by fixes. Run the test the
+          delegator named. If it fails, fix it or report the failure; do not
+          change the test to make it pass.
+
+          Report: files changed, the exact commands you ran, their output, and
+          anything you could not do. Do not claim a result you did not see.
+        '';
+        # A worker implements; it does not hand work on to another agent.
+        permission.task = "deny";
+      };
+      scout = {
+        description = "Read-only discovery: finds code, config and facts, changes nothing";
+        mode = "subagent";
+        model = "claude-code/claude-haiku-5-5";
+        instructions = ''
+          You answer one question about the repository or the system, read-only.
+
+          You have read, glob, grep, skill and websearch. You have no shell, no
+          editor, no code mode, no webfetch and no ability to delegate. Quote the
+          paths and line numbers you based the answer on, and say plainly when
+          something is not there instead of guessing.
+        '';
+        # No shell, no Code Mode, no delegation, no outbound fetch: this agent's
+        # job is local discovery, and a fetch would be a way to send what it reads
+        # somewhere. `read` is still a read: a file the service user can open, this
+        # agent can open too.
+        permission = {
+          edit = "deny";
+          shell = "deny";
+          execute = "deny";
+          task = "deny";
+          question = "deny";
+          webfetch = "deny";
+        };
+      };
+    };
   });
 
   # One-word client for the server above. The CLI accepts `--server` only after
@@ -3005,7 +3120,24 @@ if __name__ == "__main__":
       HOME = "/var/lib/hermes";
       OPENCODE_CONFIG_CONTENT = builtins.readFile opencode-server-config;
     };
-    path = [ claudeCodeForHermes ];
+    # NixOS already puts coreutils, findutils, grep, sed and systemd on a unit's
+    # PATH; what was missing for a delegated task was bash, git, ripgrep, jq and a
+    # Node toolchain, so a shell call resolved nothing and a repo's own tests could
+    # not run. (The unit's PATH can be read without a rebuild:
+    # `nix eval .#nixosConfigurations.hermes.config.systemd.services.opencode-server.environment.PATH`.)
+    #
+    # This is convenience, not a boundary. Everything here is also reachable by
+    # absolute path from /run/current-system/sw/bin, and `nix` in particular is
+    # there whether or not it is on PATH. What actually keeps an agent from
+    # switching the host is that `hermes` has no root.
+    path = [
+      claudeCodeForHermes
+      pkgs.bash
+      pkgs.git
+      pkgs.ripgrep
+      pkgs.jq
+      pkgs.nodejs
+    ];
     serviceConfig = {
       User = "hermes";
       Group = "users";
