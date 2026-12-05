@@ -15,7 +15,8 @@
   #
   # Address: assigned by nxc-gen at creation time. There is no network config in
   # this file by design — proxmox-lxc.nix leaves manageNetwork off, which also
-  # forces the hostname to the empty string, so nxc-gen must be given "philly".
+  # forces the hostname to the empty string, so nxc-gen must be given
+  # "phillymasters".
 
   environment.systemPackages = with pkgs; [
     curl
@@ -59,26 +60,26 @@
   # tailscale0 there too, and only the server's own IPv4-only listener kept a
   # peer out.
   networking.firewall.extraCommands = ''
-    iptables -w -t raw -N philly-front-door 2>/dev/null || true
-    iptables -w -t raw -F philly-front-door
-    iptables -w -t raw -A philly-front-door -p tcp --dport 3440 ! -s 100.106.205.39 -j DROP
-    iptables -w -t raw -D PREROUTING -i tailscale0 -j philly-front-door 2>/dev/null || true
-    iptables -w -t raw -I PREROUTING -i tailscale0 -j philly-front-door
+    iptables -w -t raw -N phillymasters-front-door 2>/dev/null || true
+    iptables -w -t raw -F phillymasters-front-door
+    iptables -w -t raw -A phillymasters-front-door -p tcp --dport 3440 ! -s 100.106.205.39 -j DROP
+    iptables -w -t raw -D PREROUTING -i tailscale0 -j phillymasters-front-door 2>/dev/null || true
+    iptables -w -t raw -I PREROUTING -i tailscale0 -j phillymasters-front-door
 
-    ip6tables -w -t raw -N philly-front-door 2>/dev/null || true
-    ip6tables -w -t raw -F philly-front-door
-    ip6tables -w -t raw -A philly-front-door -p tcp --dport 3440 -j DROP
-    ip6tables -w -t raw -D PREROUTING -i tailscale0 -j philly-front-door 2>/dev/null || true
-    ip6tables -w -t raw -I PREROUTING -i tailscale0 -j philly-front-door
+    ip6tables -w -t raw -N phillymasters-front-door 2>/dev/null || true
+    ip6tables -w -t raw -F phillymasters-front-door
+    ip6tables -w -t raw -A phillymasters-front-door -p tcp --dport 3440 -j DROP
+    ip6tables -w -t raw -D PREROUTING -i tailscale0 -j phillymasters-front-door 2>/dev/null || true
+    ip6tables -w -t raw -I PREROUTING -i tailscale0 -j phillymasters-front-door
   '';
   networking.firewall.extraStopCommands = ''
-    iptables -w -t raw -D PREROUTING -i tailscale0 -j philly-front-door 2>/dev/null || true
-    iptables -w -t raw -F philly-front-door 2>/dev/null || true
-    iptables -w -t raw -X philly-front-door 2>/dev/null || true
+    iptables -w -t raw -D PREROUTING -i tailscale0 -j phillymasters-front-door 2>/dev/null || true
+    iptables -w -t raw -F phillymasters-front-door 2>/dev/null || true
+    iptables -w -t raw -X phillymasters-front-door 2>/dev/null || true
 
-    ip6tables -w -t raw -D PREROUTING -i tailscale0 -j philly-front-door 2>/dev/null || true
-    ip6tables -w -t raw -F philly-front-door 2>/dev/null || true
-    ip6tables -w -t raw -X philly-front-door 2>/dev/null || true
+    ip6tables -w -t raw -D PREROUTING -i tailscale0 -j phillymasters-front-door 2>/dev/null || true
+    ip6tables -w -t raw -F phillymasters-front-door 2>/dev/null || true
+    ip6tables -w -t raw -X phillymasters-front-door 2>/dev/null || true
   '';
 
   # The application itself. Patrick's own address, and a placeholder until
