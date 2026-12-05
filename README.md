@@ -36,14 +36,76 @@ See [`host-states.md`](host-states.md) for the latest recorded operational snaps
 
 ## OpenCode v2 on Hermes
 
-Hermes runs the pinned OpenCode v2 package (`2.0.23`) on its Tailscale address,
+Hermes runs the pinned OpenCode v2 package (`2.4.4`) on its Tailscale address,
 port `4096`. On Murdock, run `opencode-hermes` to launch the pinned TUI against
 `http://hermes.skink-galaxy.ts.net:4096`; browser access uses
 `https://opencode.montycasa.net` through Caddy TLS to the Hermes Tailscale
 upstream. The local-proxy boundary is operator-confirmed LAN/Tailscale-only;
 it was not independently live-verified.
 
+On Hermes itself, `opencode-hermes` is built in `environment.systemPackages`: it
+reads the server password from the `opencode-server-env` secret and passes
+`--server` at the depth this CLI requires, and it refuses verbs that take no
+`--server` at all (`service`, `mcp`, `plugin`, `acp`, `debug`, …) rather than
+letting them silently fall back to a private server.
+`~/.config/opencode/service.json` is rewritten to `{"disabled":true}` by a
+tmpfiles rule at every activation: pointed at the unit's address, the CLI's
+managed service bound the same port and crash-looped the unit. That is a reset,
+not a guarantee — `opencode service set …` rewrites the file until the next
+activation, which is why the wrapper refuses that verb. Note that Hermes'
+wrapper and Murdock's have the same name but different jobs — Murdock's connects
+by MagicDNS from the laptop.
+
 `opencode-server.service` declaratively loads OpenChamber Claude (`@openchamber/opencode-claude` 1.3.7) and Goal (`opencode-goal-plugin` 1.2.0) from pinned Nix packages via `OPENCODE_CONFIG_CONTENT`. The Goal package is also in Murdock's profile: OpenCode v2 advertises its remote TUI component, and the local matching package makes that component available without a runtime npm fetch. Claude's Agent SDK integration requires the Claude Code CLI on the Hermes service PATH; authentication remains the user's normal Claude CLI state. Review Goal's `verify-cmd` configuration before use: it runs a command to verify goal completion.
+
+Three agents are declared in the same config, on top of the untouched built-ins:
+`orchestrator` (Opus, primary, `default_agent`) plans and verifies; `worker`
+(DeepSeek Flash, subagent) implements one bounded change; `scout` (Haiku,
+subagent) answers read-only questions. `default_agent` is what a client gets when
+it names no agent, so it applies to the laptop TUI, the web UI and raw API calls;
+the tier dispatcher always passes an agent and only accepts `build` or `plan`, so
+the team cannot be started through it yet.
+
+Restrictions use the `permission` object, keyed by tool name: the orchestrator
+has `edit = "deny"` and a `task` map that denies everything except `scout` and
+`worker`, so the delegation tool stays but its menu is those two and a call
+naming anything else is refused; the worker has `task = "deny"` and therefore no
+delegation tool at all, which means a worker does its own discovery instead of
+passing it on; the scout has `edit`, `shell`, `execute`, `task`, `question` and
+`webfetch` denied, so it works through read, glob, grep, skill and websearch. A
+list of `{action,resource,effect}` rules written under `permissions` is not the
+same thing: 2.4.4 passes it into the model request body and enforces nothing, and
+with that shape an orchestrator delegated happily to `general`. `task` is the
+name 2.4.4 accepts for the delegation key; the enforced rule and the refusal say
+`subagent`, so a future version dropping the alias would silently stop applying
+it — re-check the refusal after any OpenCode upgrade. Per-agent instructions go
+in `instructions`; the older `prompt` key reaches the raw config echo but never
+the agent.
+
+These are tool restrictions, not a sandbox. Orchestrator and worker keep the
+shell (the orchestrator has to read diffs and test output to verify work), and
+the shell can write a file, so "cannot edit" means the edit tool is absent, not
+that the filesystem is safe. The open hole is the credential: the service puts
+`OPENCODE_SERVER_PASSWORD` in the environment and in
+`/run/secrets/opencode-server-env`, so anything with a shell already has it, and
+anything that can read that file and make an HTTP request (Code Mode's `fetch`)
+can get it too — either way it can call this server's own API and open a `build`
+session, which has the edit tools. Closing that means a credential an ordinary
+child cannot read. Code Mode's `execute` also exposes `tools.automation.*`, which
+`permission.task` does not cover; the scout has `execute` denied, but orchestrator
+and worker do not, and that surface has not been evaluated here. Scout's `read` is
+still a read, which is why its `webfetch` is denied: it should not be able to send
+what it reads anywhere.
+
+The service PATH adds `bash`, `git`, `ripgrep`, `jq` and `nodejs` on top of what
+NixOS already provides (coreutils, findutils, grep, sed), because without them a
+delegated task could not run a repo's own tests. `nodejs` covers `npm run
+test`/`check` once dependencies are installed; a fresh `npm ci` that compiles a
+native module would also need `python3`, `make` and a C compiler, which are not
+here yet. It also brings `npm` and `npx`, which download and run packages, so it is
+more capability, not less. PATH is convenience, not a boundary: all of it is
+reachable by absolute path from `/run/current-system/sw/bin`, and what keeps an
+agent from switching the host is that `hermes` has no root.
 
 The SOPS EnvironmentFile secret `opencode-server-env` must contain a
 non-empty `OPENCODE_SERVER_PASSWORD=...` assignment; keep its value out of Nix
