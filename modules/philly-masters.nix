@@ -58,6 +58,21 @@ let
       exit 78
     fi
     export AUTH_SECRET
+${lib.optionalString (cfg.email.apiKeyFile != null) ''
+    # The provider's send key, read the same way and for the same reason: it is
+    # data, not code. sops holds whichever shape the operator pasted, so a bare
+    # key and a KEY=value line both work.
+    key=$(${pkgs.gnused}/bin/sed -n 's/^ZEPTOMAIL_API_KEY=//p' ${cfg.email.apiKeyFile})
+    if [ -z "$key" ]; then
+      key=$(${pkgs.coreutils}/bin/tr -d '\r\n' < ${cfg.email.apiKeyFile})
+    fi
+    if [ -z "$key" ]; then
+      ${pkgs.coreutils}/bin/printf '%s\n' \
+        "philly-masters: ${cfg.email.apiKeyFile} holds no mail key; refusing to start rather than sending nothing" >&2
+      exit 78
+    fi
+    export ZEPTOMAIL_API_KEY="$key"
+''}
     # The profile is created by activation on the first switch; if it is missing
     # here, saying so beats the shell's "No such file or directory".
     if [ ! -x ${profileBin} ]; then
@@ -140,6 +155,53 @@ in
         needs no account, so nothing is lost until real addresses replace them.
       '';
     };
+
+    email = {
+      provider = lib.mkOption {
+        type = lib.types.enum [ "outbox" "zeptomail" ];
+        default = "outbox";
+        description = ''
+          Where the application sends mail. The outbox is the demo: no mail leaves
+          the host and sign-in links land in the state directory. ZeptoMail sends
+          for real and needs a key and a verified sender.
+        '';
+      };
+
+      fromAddress = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "no-reply@example.com";
+        description = "The From address. Must sit on a domain the provider has verified.";
+      };
+
+      fromName = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "Example";
+        description = "The display name on outgoing mail.";
+      };
+
+      endpoint = lib.mkOption {
+        type = lib.types.str;
+        default = "https://api.zeptomail.com/v1.1/email";
+        description = ''
+          The provider's send endpoint. A key issued in one data centre is not
+          accepted by another, so this is configuration rather than a constant:
+          ZeptoMail's current console hands out `https://cpaas.zoho.com/v1.1/email`.
+        '';
+      };
+
+      apiKeyFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          File holding the provider's send key. The launcher reads it at start and
+          exports it, so the key never enters the Nix store or a unit file. Both a
+          bare key and a `ZEPTOMAIL_API_KEY=...` line are accepted, because sops
+          stores whichever shape the operator pasted.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -147,6 +209,15 @@ in
       {
         assertion = builtins.length cfg.adminEmails == 2;
         message = "extra-services.philly-masters.adminEmails must hold exactly two addresses";
+      }
+      {
+        assertion = cfg.email.provider != "zeptomail"
+          || (cfg.email.fromAddress != "" && cfg.email.fromName != "" && cfg.email.apiKeyFile != null);
+        message = "extra-services.philly-masters.email: zeptomail needs fromAddress, fromName and apiKeyFile";
+      }
+      {
+        assertion = cfg.email.provider != "outbox" || cfg.email.apiKeyFile == null;
+        message = "extra-services.philly-masters.email: the outbox takes no key; set provider or drop apiKeyFile";
       }
     ];
 
@@ -190,17 +261,18 @@ in
         XFF_DEPTH = "1";
         DATABASE_PATH = "${stateDir}/pool.sqlite";
         ADMIN_EMAILS = lib.concatStringsSep "," cfg.adminEmails;
+        EMAIL_PROVIDER = cfg.email.provider;
         # The demo has no members to mail, and the outbox is not a silent
         # fallback: the application refuses to use it in production unless it is
-        # asked for by name. Swap for EMAIL_PROVIDER=zeptomail, its API key and
-        # sender when logins become real. Until then, no login email is sent.
-        EMAIL_PROVIDER = "outbox";
+        # asked for by name. With a provider set, its settings come from here and
+        # the outbox disappears entirely — including the file, which holds live
+        # bearer links and is therefore a credential store, not a log.
+      } // lib.optionalAttrs (cfg.email.provider == "zeptomail") {
+        EMAIL_FROM_ADDRESS = cfg.email.fromAddress;
+        EMAIL_FROM_NAME = cfg.email.fromName;
+        ZEPTOMAIL_ENDPOINT = cfg.email.endpoint;
+      } // lib.optionalAttrs (cfg.email.provider == "outbox") {
         ALLOW_OUTBOX = "1";
-        # With no provider, the outbox keeps its messages in memory and nobody can read
-        # them — including whoever is testing the login or the address-change link. The
-        # file sink makes those links readable by the service's user only. It holds live
-        # bearer links, so it is a credential store: unset it the day a provider is
-        # configured, and it is never set for zeptomail.
         OUTBOX_FILE = "${stateDir}/outbox.jsonl";
       };
 
