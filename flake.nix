@@ -766,6 +766,14 @@
       modules = commonModules ++ [ ./hosts/nxc/heimdall ];
     };
 
+    ## philly ##
+    # The Philly Masters pool, on its own guest so a deploy or a restore is
+    # scoped to the pool. Same module as the VPS in March.
+    nixosConfigurations.philly = nixpkgs.lib.nixosSystem {
+      specialArgs = { inherit inputs; };
+      modules = commonModules ++ [ ./hosts/nxc/philly ];
+    };
+
     ## karakeep ##
     nixosConfigurations.karakeep = nixpkgs.lib.nixosSystem {
       specialArgs = { inherit inputs; };
