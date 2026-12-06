@@ -92,18 +92,63 @@ the next step in "Moving between hosts" below.
 ## Moving between hosts
 
 Planned, never automatic: before a game's entries open, and after it ends.
+`scripts/phillymasters/move-pool.sh` does the move; run it from a machine that can ssh to both Incus
+hosts and to the container's tailnet address (hermes is that machine), on a clean checkout of this
+repo.
 
-1. Pre-copy while the pool runs: `incus copy phillymasters pm-vm-cloud:phillymasters` on the first
-   move, and with `--refresh` afterwards. Incus copies a running container by briefly freezing it,
-   so the site stays up. To verify: a refresh from a running instance.
-2. Stop the pool: `incus stop phillymasters`. The site is down from here.
-3. Final catch-up: the same copy with `--refresh`, or `incus move` of the stopped container (which
-   deletes the source itself).
-4. Start on the target: `incus start pm-vm-cloud:phillymasters`.
-5. Verify as in step 5 above, plus a sign-in email.
-6. Delete the source if it is still there: `incus delete phillymasters`.
+```
+# home -> cloud, for the game
+scripts/phillymasters/move-pool.sh --to cloud --confirm pm-vm-home-to-pm-vm-cloud \
+  --health-url https://phillymasters.win/healthz
 
-Moving home is the same with the hosts swapped.
+# cloud -> home, after the game
+scripts/phillymasters/move-pool.sh --to home --confirm pm-vm-cloud-to-pm-vm-home
+```
+
+`--confirm` must name the move exactly as `<source>-to-<target>`; a wrong or missing word stops it
+before a byte is copied. `--container` defaults to `phillymasters` and exists for the throwaway
+`moveprobe`. `--precopy-only` copies and refreshes, then stops, leaving the site up on the source.
+`--health-url` is optional; when given, it is polled for HTTP 200 for two minutes after the target
+starts. It is safe to re-run: a stopped copy from an earlier pre-copy is refreshed, not copied again.
+
+What it does, in this order:
+
+1. **Preflight, read-only.** The control host, its remote, both Incus servers, the container on the
+   source (present and RUNNING), the target (no copy, or a STOPPED one from an earlier pre-copy; a
+   RUNNING copy is refused, because two would run), and free space on the target (the container's
+   size plus 1 GiB). It records the tailnet IPv4 and the SSH host key hermes expects, to check
+   against after the move.
+2. **Pre-copy while the pool runs.** `incus copy --stateless`, then
+   `incus copy --refresh --stateless`. `--stateless` is required: a plain copy of a running
+   container asks CRIU to dump its state and fails with "Can't dump nested uts namespace". It is a
+   stateless filesystem copy, not a freeze — the site keeps serving, and the copy is a snapshot that
+   will be stale by the time it lands, which is why step 3 refreshes it again.
+3. **Cut over.** `incus stop` the source (downtime starts), `incus copy --refresh --stateless`
+   catches the copy up, `incus start` the target. The source is not deleted here: it stays stopped as
+   the fallback until the target has been verified.
+4. **Verify.** Target RUNNING and source STOPPED; the same tailnet IPv4 and SSH host key as recorded;
+   SSH from hermes answers (polled every two seconds for up to five minutes; downtime ends at the
+   first answer); the container's own `systemctl is-system-running` is `running` (a `degraded` state
+   fails, with the failed units printed); and `--health-url`, if given, returns 200.
+5. **Roll back on any verification failure.** Stop the target, start the source, wait for SSH at the
+   same address, and exit non-zero. The target copy is left STOPPED for inspection.
+6. **Delete the source** only after verification passes, then print the per-step times and the
+   downtime.
+
+All Incus commands run on `pm-vm-home`, the control host: trust is configured one way — home has a
+remote for `pm-vm-cloud`, the cloud has none for home — so both directions run from home, addressing
+home as `local:` and the cloud as `pm-vm-cloud:`. Unix commands reach the two hosts as
+`root@<host>`; root's login shell there is fish, so the script feeds a bash script over stdin rather
+than depending on the login shell.
+
+Measured on a rehearsal with the 1.8 GB `moveprobe`, both directions, Incus 7.0.2: first copy
+24–65 s, refresh while running 11–22 s, stop ~2.5 s, final refresh 6–12 s, start under 1 s, and
+downtime (stop to SSH answering on the target) 21–36 s. A run that reuses an existing pre-copy skips
+the first copy, so only one refresh runs before the stop.
+
+The container's identity travels inside it (tailnet state, SSH host keys, files), so the address and
+the key are the same after the move and nothing outside the container needs changing. Backblaze and
+the nightly copies on hermes remain the safety net, not a stopped duplicate.
 
 ## Rehearsal, before the pool ever moves
 
@@ -112,12 +157,11 @@ With a throwaway container (`moveprobe`) on the same profiles, joined to the tai
 - pm-vm-home → pm-vm-cloud → pm-vm-home, timing each step;
 - after each move: same tailnet address, same SSH host key, a file written before the move is
   still there;
-- `--refresh` from a running container works as step 1 assumes;
+- `--refresh` from a running container works as step 2 assumes;
 - with the pool: once to pm-vm-cloud and back, before the ~26 February dress rehearsal.
 
 ## Still to verify
 
-- `incus copy --refresh` from a running instance on this Incus version.
 - Tailscale keeps its address when its state directory is moved and the old node is gone (expected:
   the identity is the state).
 - A NixOS container's own firewall (`pool.nix` uses iptables `raw` rules) inside an Incus host that
