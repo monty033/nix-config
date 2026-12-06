@@ -47,11 +47,20 @@ audit_max() {
   sqlite3 -readonly "$1" 'SELECT COALESCE(MAX(id), 0) FROM audit_event' 2>/dev/null
 }
 
-rm -f "$new"
+# Leftovers from an earlier run that stopped part-way, as well as the copy itself.
+rm -f "$new" "$new-wal" "$new-shm"
 if ! "$LITESTREAM" restore -config "$LITESTREAM_CONFIG" -o "$new" -integrity-check full "$SOURCE_DB"; then
   fail "restore from the bucket failed"
 fi
 [ -s "$new" ] || fail "the restore produced no database"
+
+# Litestream restores a database in WAL mode. Left that way, every later reader needs to create a
+# -shm file beside it, which a reader without write access to this directory cannot do, and the
+# checks below would leave -wal and -shm files behind under the temporary name. As a plain
+# rollback-journal file it is one file that anyone allowed to read it can open in place.
+journal=$(sqlite3 "$new" 'PRAGMA journal_mode=DELETE' 2>&1) || fail "could not take the restored copy out of WAL mode"
+[ "$journal" = "delete" ] || fail "the restored copy is still in $journal mode"
+rm -f "$new-wal" "$new-shm"
 
 integrity=$(sqlite3 -readonly "$new" 'PRAGMA integrity_check' 2>&1 | head -1) || true
 [ "$integrity" = "ok" ] || fail "integrity check on the restored copy: $integrity"
