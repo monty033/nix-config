@@ -13,7 +13,7 @@
 #     --target root@<public-ip> \
 #     --age-key-from root@<host-with-the-sops-key> \
 #     --confirm root@<public-ip> \
-#     [--flake .#pm-vm-cloud] [--preflight-only] [--allow-dirty]
+#     [--control pm-vm-home] [--flake .#pm-vm-cloud] [--preflight-only] [--allow-dirty]
 #
 #   --target root@<public-ip>   the fresh Linode, reached as root over its public address
 #   --age-key-from root@<host>  a host that already holds /etc/sops/age/keys.txt. The key is
@@ -21,6 +21,10 @@
 #                               hermes and never into this script's output
 #   --confirm root@<public-ip>  the target again, typed out. Nothing is written anywhere
 #                               unless it matches --target exactly
+#   --control <host>            the host that runs the pool's Incus commands: the one named
+#                               by move-pool.sh's --control. It is given an Incus remote for
+#                               this machine, so its stale one from before a reinstall is
+#                               replaced. Default pm-vm-home
 #   --flake .#pm-vm-cloud       the configuration to install; the name must be pm-vm-cloud,
 #                               because the checks below are that host's
 #   --preflight-only            run the read-only checks and stop. Changes nothing anywhere
@@ -32,11 +36,12 @@
 #   3. wait      — wait for SSH on the new system, whose host key is new
 #   4. key       — copy the sops age key from --age-key-from, host to host
 #   5. activate  — switch to the installed generation and bring the tailnet up
-#   6. verify    — check the result; exit non-zero if anything does not match
+#   6. trust     — replace --control's Incus remote for this machine, adding it by name
+#   7. verify    — check the result; exit non-zero if anything does not match
 #
-# What it does not do: create or delete the Linode, create or move the pool container, or
-# touch the pool's database. The Linode must already exist, made from the Debian 12 image
-# with hermes's SSH key on it.
+# What it does not do: create or delete the Linode, create or move the pool container, run
+# move-pool.sh, or touch the pool's database. The Linode must already exist, made from the
+# Debian 12 image with hermes's SSH key on it.
 set -euo pipefail
 
 # Anything run from a scheduler or over SSH has a PATH that is not a user's PATH. The
@@ -55,6 +60,7 @@ NIX=${NIX:-nix}
 TARGET=""
 CONFIRM=""
 AGE_SRC=""
+CONTROL="pm-vm-home"
 FLAKE=".#pm-vm-cloud"
 PREFLIGHT_ONLY=0
 ALLOW_DIRTY=0
@@ -64,10 +70,11 @@ while [ $# -gt 0 ]; do
     --target) [ $# -ge 2 ] || { echo "install-cloud-host: --target needs a value" >&2; exit 2; }; TARGET="$2"; shift 2 ;;
     --confirm) [ $# -ge 2 ] || { echo "install-cloud-host: --confirm needs a value" >&2; exit 2; }; CONFIRM="$2"; shift 2 ;;
     --age-key-from) [ $# -ge 2 ] || { echo "install-cloud-host: --age-key-from needs a value" >&2; exit 2; }; AGE_SRC="$2"; shift 2 ;;
+    --control) [ $# -ge 2 ] || { echo "install-cloud-host: --control needs a value" >&2; exit 2; }; CONTROL="$2"; shift 2 ;;
     --flake) [ $# -ge 2 ] || { echo "install-cloud-host: --flake needs a value" >&2; exit 2; }; FLAKE="$2"; shift 2 ;;
     --preflight-only) PREFLIGHT_ONLY=1; shift ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
-    -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "install-cloud-host: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -100,6 +107,16 @@ phase_end() { printf '   took %ss\n' "$((SECONDS - PHASE_T0))"; }
 case "$TARGET" in
   root@*) ;;
   *) echo "install-cloud-host: --target must be root@<address>; this script installs as root" >&2; exit 2 ;;
+esac
+
+# The control host is interpolated into remote scripts, so keep it to a host name: no
+# shell metacharacters, no user@ (commands there always run as root, like move-pool.sh).
+case "$CONTROL" in
+  ""|*[!A-Za-z0-9.-]*) echo "install-cloud-host: --control must be a host name, not '$CONTROL'" >&2; exit 2 ;;
+esac
+case "$CONTROL" in
+  [A-Za-z0-9]*) ;;
+  *) echo "install-cloud-host: --control must be a host name, not '$CONTROL'" >&2; exit 2 ;;
 esac
 
 # The host part of root@address, used for ssh-keygen and for the public port check.
@@ -214,6 +231,11 @@ forget_host_key() {
 # is fish (the same as on the pool host), and `stamp=$(date …)` is a syntax error in fish. A
 # remote step should not depend on what someone's shell is.
 remote() { "$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" "$TARGET" bash -s; }
+
+# The control host runs the pool's Incus commands (move-pool.sh's --control). Its commands
+# go the same way as the target's: a bash script on stdin, so root's fish login shell never
+# parses them. This machine is always root there, as in move-pool.sh.
+on_control() { "$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" "root@$CONTROL" bash -s; }
 
 # ---------------------------------------------------------------------------------------
 # Phase 1: preflight. Read-only: nothing on the target, on the age-key host or on the
@@ -367,6 +389,22 @@ if ! "$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" "$AGE_SRC" 'test -s /etc/sops/age/key
   bad "cannot reach $AGE_SRC or /etc/sops/age/keys.txt is empty there; the new host would have no sops key"
 else
   ok "$AGE_SRC has a non-empty /etc/sops/age/keys.txt"
+fi
+
+# Phase 6 makes the control host trust this machine as an Incus remote. Both halves are
+# read-only here: one `true` over ssh and one lookup of the incus binary.
+if ! "$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" "root@$CONTROL" true 2>/dev/null; then
+  bad "cannot ssh to the control host $CONTROL as root; phase 6 could not give it an Incus remote for this machine"
+else
+  ok "ssh to the control host $CONTROL works"
+  if ! on_control <<'R' >/dev/null 2>&1
+command -v incus >/dev/null
+R
+  then
+    bad "$CONTROL has no incus on PATH; it could not be given a remote for this machine"
+  else
+    ok "$CONTROL has incus"
+  fi
 fi
 
 # The build is last because it is the slow part, and there is no point building a
@@ -546,7 +584,86 @@ ok "tailnet address $TT_IP; hermes reaches it as pm-vm-cloud"
 phase_end
 
 # ---------------------------------------------------------------------------------------
-# Phase 6: verify. Every check prints PASS or FAIL, and any FAIL makes the script exit
+# Phase 6: trust. move-pool.sh runs every Incus command on the control host and addresses
+# this machine as the remote `pm-vm-cloud`. A reinstall gives this machine a new Incus
+# certificate and a new tailnet address, so the remote the control host already has under
+# that name points at the machine this one replaces: every move fails until trust is made
+# again. The remote is added by name, not by address, so a changed tailnet address does not
+# break it — the address it was added with last time was the fragile part.
+# ---------------------------------------------------------------------------------------
+
+phase_begin "Giving $CONTROL an Incus remote for this machine"
+
+# One-time token from this machine, generated over ssh. It is a credential until it is used:
+# it is never printed, never logged, and it reaches the control host inside the script text
+# on stdin, so it is never in this script's own ssh command line.
+token=$(remote <<R || token=""
+set -eu
+incus config trust add '$CONTROL' 2>/dev/null | tail -n 1
+R
+)
+token=$(printf '%s' "$token" | tr -d '[:space:]')
+# The token is pasted into the script that runs on the control host, so it may only contain
+# the characters a token is made of: anything else (a quote, above all) is refused here
+# rather than breaking that script half way.
+case "$token" in
+  ''|*[!A-Za-z0-9._=+/-]*) token="" ;;
+esac
+if [ -z "$token" ]; then
+  die "incus config trust add on $TARGET produced no token; the machine is installed and on the tailnet but $CONTROL has no remote for it. To finish by hand: run 'incus config trust add $CONTROL' on $TARGET, then on $CONTROL: incus remote add pm-vm-cloud https://pm-vm-cloud:8443 --token <token> --accept-certificate"
+fi
+
+# By name when the name resolves to this machine's tailnet address, which is what the
+# tailnet's DNS should say now that the old node is gone. When it does not, an address is
+# used and said out loud: that is the case that breaks at the next reinstall.
+REMOTE_URL=""
+resolved=$(on_control <<'R' || true
+getent hosts pm-vm-cloud 2>/dev/null | awk '{print $1}' | head -n 1
+R
+)
+resolved=$(printf '%s' "$resolved" | head -n 1 | tr -d '[:space:]')
+if [ "$resolved" = "$TT_IP" ]; then
+  REMOTE_URL="https://pm-vm-cloud:8443"
+  ok "pm-vm-cloud resolves to $TT_IP on $CONTROL; the remote will use the name"
+elif [ -z "$resolved" ]; then
+  REMOTE_URL="https://${TT_IP}:8443"
+  warn "pm-vm-cloud does not resolve on $CONTROL; falling back to the tailnet address $TT_IP. That remote breaks if this node's address ever changes"
+else
+  REMOTE_URL="https://${TT_IP}:8443"
+  warn "pm-vm-cloud resolves to $resolved on $CONTROL, not to this machine at $TT_IP (the old node is probably still cached); falling back to the tailnet address $TT_IP"
+fi
+
+# Remove first, then add: `incus remote add` refuses a name that already exists, and the
+# existing one is the stale one. If the add fails, the control host is left without a remote
+# for this machine — which is the state move-pool.sh refuses in, not a state that misleads.
+if ! on_control <<R
+set -eu
+url='$REMOTE_URL'
+token='$token'
+if incus remote list --format csv | cut -d, -f1 | grep -qx 'pm-vm-cloud'; then
+  incus remote remove pm-vm-cloud
+fi
+incus remote add pm-vm-cloud "\$url" --token "\$token" --accept-certificate
+R
+then
+  unset token
+  die "could not add the Incus remote pm-vm-cloud on $CONTROL; it now has no remote for this machine, so move-pool.sh would refuse. The machine is installed, active and on the tailnet. To finish by hand: run 'incus config trust add $CONTROL' on $TARGET for a token, then on $CONTROL: incus remote add pm-vm-cloud $REMOTE_URL --token <token> --accept-certificate"
+fi
+unset token
+ok "$CONTROL added pm-vm-cloud as $REMOTE_URL"
+
+# The remote is only useful if it answers. This is the same call move-pool.sh makes first.
+if ! on_control <<'R' >/dev/null 2>&1
+incus list pm-vm-cloud: --format csv
+R
+then
+  die "$CONTROL added the remote but cannot list containers on it; move-pool.sh would refuse. The machine is installed, active and on the tailnet. Check on $CONTROL: incus info pm-vm-cloud:"
+fi
+ok "$CONTROL lists containers through pm-vm-cloud:"
+phase_end
+
+# ---------------------------------------------------------------------------------------
+# Phase 7: verify. Every check prints PASS or FAIL, and any FAIL makes the script exit
 # non-zero: a host that is up but not the declared host is not an installed host.
 # ---------------------------------------------------------------------------------------
 
@@ -660,6 +777,18 @@ if [ -n "$TT_IP" ] && timeout 6 nc -z -w5 "$TT_IP" 8443 >/dev/null 2>&1; then
   pass "port 8443 is open on the tailnet address $TT_IP"
 else
   fail "port 8443 does not answer on the tailnet address ${TT_IP:-unknown}; another Incus host could not reach this one"
+fi
+
+# The move depends on this one direction of trust: the control host addresses this machine
+# as a remote, and nothing goes the other way. A remote that exists but does not answer
+# would pass a check of names only, so this lists containers through it.
+if on_control <<'R' >/dev/null 2>&1
+incus list pm-vm-cloud: --format csv
+R
+then
+  pass "$CONTROL can reach pm-vm-cloud as an Incus remote"
+else
+  fail "$CONTROL cannot reach pm-vm-cloud as an Incus remote; move-pool.sh would refuse at preflight"
 fi
 
 # Effective configuration, not the file: a later Include makes a file line meaningless. The

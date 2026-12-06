@@ -75,15 +75,27 @@ scripts/phillymasters/install-cloud-host.sh \
   --target root@<public-ip> \
   --age-key-from root@<host-with-the-sops-key> \
   --confirm root@<public-ip> \
-  [--flake .#pm-vm-cloud] [--preflight-only]
+  [--control pm-vm-home] [--flake .#pm-vm-cloud] [--preflight-only]
 ```
 
 It checks the target first and changes nothing (the image is not NixOS, `sda` is a whole-disk
 ext4 with no partition table, `sdb` is there for swap, BIOS, enough memory, no `pm-vm-cloud` node
-online on the tailnet, the age-key host has its key, the flake builds), then runs
-`nixos-anywhere`, copies `/etc/sops/age/keys.txt` from the other host straight across, activates
-the generation, brings the tailnet up and verifies disks, Tailscale, Incus, the 8443 firewall rule
-and key-only SSH. `--preflight-only` stops after the read-only part.
+online on the tailnet, the age-key host has its key, the control host answers ssh and has Incus,
+the flake builds), then runs `nixos-anywhere`, copies `/etc/sops/age/keys.txt` from the other host
+straight across, activates the generation, brings the tailnet up, gives the control host its Incus
+remote for this machine, and verifies disks, Tailscale, Incus, the 8443 rule on the tailnet only,
+that remote, and key-only SSH. `--preflight-only` stops after the read-only part.
+
+The trust step is why a reinstall needs this script and not only the provider's panel: a new
+machine has a new Incus certificate and a new tailnet address, and the remote `pm-vm-home` already
+has under the name `pm-vm-cloud` points at the machine this one replaces, so every move fails
+until it is made again. The script takes a one-time token from `incus config trust add` on the
+new host, removes the old remote on the control host if there is one, and adds it again as
+`https://pm-vm-cloud:8443` — the MagicDNS name, not an address, so a changed tailnet address does
+not break it. It falls back to the node's current tailnet address, and says so, only when the name
+does not resolve on the control host. `--control` names the host that gets the remote, default
+`pm-vm-home`: the same host `move-pool.sh --control` means. The token is never printed and never
+written down.
 
 It does not create or delete the Linode: do that in the provider's panel, from the **Debian 12**
 image, with hermes's SSH key on it. It also does not create or move the pool container; that is
@@ -137,9 +149,10 @@ What it does, in this order:
 
 All Incus commands run on `pm-vm-home`, the control host: trust is configured one way — home has a
 remote for `pm-vm-cloud`, the cloud has none for home — so both directions run from home, addressing
-home as `local:` and the cloud as `pm-vm-cloud:`. Unix commands reach the two hosts as
-`root@<host>`; root's login shell there is fish, so the script feeds a bash script over stdin rather
-than depending on the login shell.
+home as `local:` and the cloud as `pm-vm-cloud:`. That remote is made by `install-cloud-host.sh`'s
+trust phase and is made again on every reinstall, because the new machine has a new certificate and
+a new address. Unix commands reach the two hosts as `root@<host>`; root's login shell there is fish,
+so the script feeds a bash script over stdin rather than depending on the login shell.
 
 Measured on a rehearsal with the 1.8 GB `moveprobe`, both directions, Incus 7.0.2: first copy
 24–65 s, refresh while running 11–22 s, stop ~2.5 s, final refresh 6–12 s, start under 1 s, and
