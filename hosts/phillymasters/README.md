@@ -262,9 +262,14 @@ order:
 1. Log it out of Tailscale with `incus exec moveprobe -- tailscale logout`. Run that from the
    Incus host, not over SSH into the container: the logout tears down the interface it would be
    answered on, which is the hang `retire-cloud-host.sh` hit and dropped for exactly this reason.
+   This expires the node's key. It does not remove the machine record: the delete on 2026-12-06
+   left the node on the tailnet, with its name still taken, after the container was gone.
 2. Shred the age key: `incus exec moveprobe -- shred -u /etc/sops/age/keys.txt`, so no copy of it
    leaves with the storage.
-3. `incus delete moveprobe`, then confirm in the Tailscale admin console that its record has gone.
+3. `incus delete moveprobe`.
+4. Remove the machine under **Machines** in the Tailscale admin console. This is a required step,
+   not a check: without it the record outlives the container and holds the name, so the next
+   install joins as `moveprobe-1` (see "Retiring the cloud host" above).
 
 ### Same host, `pm-vm-home`
 
