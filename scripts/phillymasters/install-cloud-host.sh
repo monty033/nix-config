@@ -146,6 +146,17 @@ SSH_OPTS=(-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept
 PUBKEY="$HOME/.ssh/id_ed25519.pub"
 PRIVKEY="$HOME/.ssh/id_ed25519"
 
+# Preflight is promised to change nothing, and accept-new writes to known_hosts, so the
+# target is reached in that phase with the host-key check off and no known_hosts file at all.
+# That costs nothing: the first contact with a fresh image is unauthenticated either way, the
+# key is not the thing being trusted here (the install replaces it), and a stale entry for a
+# rebuilt Linode at a known address must not be reported as "the Linode is down". Only the
+# target: the control host and the age-key host keep the strict options. SSH_OPTS itself is
+# not reused here because ssh keeps the first value it is given for an option, so an
+# inherited accept-new would win over the "no" that follows it.
+TARGET_PREFLIGHT_OPTS=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10
+                       -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
+
 # accept-new, not yes: the first connection to a fresh Linode, to a reinstalled system and to
 # the tailnet name is to a key nobody has authenticated yet, so refusing an unknown key would
 # make the install impossible. What is *not* accepted is a changed key for a host hermes
@@ -155,6 +166,20 @@ PRIVKEY="$HOME/.ssh/id_ed25519"
 # Overridable so the removal can be tested against a copy instead of the real file.
 KNOWN_HOSTS=${KNOWN_HOSTS:-"$HOME/.ssh/known_hosts"}
 KNOWN_HOSTS_BACKED_UP=0
+
+# host_key_note <ssh-stderr> prints the sentence that goes after an ssh failure to the target
+# when ssh gave up on the host key. That failure is hermes's stale entry for the address and
+# says nothing about the machine: the address was rebuilt, or the old NixOS install has a new
+# key, and ssh refuses to talk to a key it did not expect. Said out loud because the bare
+# failure ("is the Linode up with that key on it?") sends the next person to the provider's
+# panel for a machine that is running fine.
+host_key_note() {
+  case "$1" in
+    *"Host key verification failed"*|*"REMOTE HOST IDENTIFICATION HAS CHANGED"*)
+      printf ' The cause is a stale known_hosts entry on hermes for this address, not the machine: its host key changed and ssh refused the new one. Remove the old entry for that address (ssh-keygen -R <address>) and retry'
+      ;;
+  esac
+}
 
 # forget_host_key <name-or-address> [<dns-name>] removes the known_hosts entries for a host
 # whose key an install replaces. Members are compared exactly, never as substrings: forgetting
@@ -232,6 +257,9 @@ forget_host_key() {
 # remote step should not depend on what someone's shell is.
 remote() { "$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" "$TARGET" bash -s; }
 
+# The same read of the target during preflight, which may not touch known_hosts.
+remote_preflight() { "$SSH" "${TARGET_PREFLIGHT_OPTS[@]}" -i "$PRIVKEY" "$TARGET" bash -s; }
+
 # The control host runs the pool's Incus commands (move-pool.sh's --control). Its commands
 # go the same way as the target's: a bash script on stdin, so root's fish login shell never
 # parses them. This machine is always root there, as in move-pool.sh.
@@ -285,16 +313,18 @@ command -v "$NIX" >/dev/null 2>&1 || die "nix is not on PATH; nothing was change
 command -v "$SSH" >/dev/null 2>&1 || die "ssh is not on PATH; nothing was changed"
 
 # SSH to the fresh image. BatchMode makes a key that needs a passphrase or a password fail
-# now rather than hang later.
-if ! "$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" "$TARGET" true 2>/dev/null; then
-  die "cannot ssh to $TARGET with hermes's key and no prompt; is the Linode up with that key on it? nothing was changed"
+# now rather than hang later. The host key is not checked in this phase (see
+# TARGET_PREFLIGHT_OPTS): preflight changes nothing, so it must not write a key to known_hosts,
+# and a stale one left by a previous Linode at this address must not stop it.
+if ! target_ssh_out=$("$SSH" "${TARGET_PREFLIGHT_OPTS[@]}" -i "$PRIVKEY" "$TARGET" true 2>&1); then
+  die "cannot ssh to $TARGET with hermes's key and no prompt; is the Linode up with that key on it? nothing was changed$(host_key_note "$target_ssh_out")"
 fi
 ok "ssh to $TARGET works without a prompt"
 
 # A fresh Linode, not a NixOS machine already: this script wipes /dev/sda with disko, and a
 # machine that already runs NixOS is either the host being replaced by mistake or one that
 # should be updated, not reinstalled.
-os_release=$(remote <<'R'
+os_release=$(remote_preflight <<'R'
 . /etc/os-release 2>/dev/null || true
 printf '%s|%s\n' "${ID:-unknown}" "${VERSION_ID:-}"
 R
@@ -310,7 +340,7 @@ fi
 # The disk layout the flake's disk-config.nix expects, checked rather than assumed: Linode
 # gives each "disk" as a whole block device with no partition table, sda the root filesystem
 # and sdb swap. On any other layout disko would format the wrong thing.
-disk=$(remote <<'R'
+disk=$(remote_preflight <<'R'
 if [ ! -b /dev/sda ]; then
   echo "sda=missing"
 else

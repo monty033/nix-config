@@ -87,6 +87,14 @@ host its Incus remote for this machine, and verifies disks, Tailscale, Incus, th
 the tailnet only, that remote, and key-only SSH. `--preflight-only` stops after the read-only
 part.
 
+The read-only part really is read-only: it reaches the target with the host-key check off and no
+`known_hosts` file, so it never writes an entry, and a rebuilt Linode at an address hermes
+already knows is not mistaken for a machine that is down. From the install phase on, the address's
+old key is forgotten first. That removal uses `ssh-keygen -R`, which refuses a `known_hosts` file
+containing any malformed line anywhere; when it refuses, the script falls back to reading the file
+itself and dropping the lines for that host, so a damaged file still does not leave a stale entry
+behind.
+
 The tailnet check is a refusal, not a warning: a tailnet name is handed out once, so while any
 record called `pm-vm-cloud` exists the new machine joins as `pm-vm-cloud-1` and the remote
 below, which is added by name, points at a name it does not answer to. Retire the old machine
