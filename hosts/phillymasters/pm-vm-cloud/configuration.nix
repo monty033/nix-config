@@ -42,6 +42,14 @@
     };
   };
 
-  extra-services.tailscale.enable = true;
+  # Ephemeral: this node is deleted after a game and created again before the next, and an
+  # ephemeral node is removed from the tailnet by Tailscale once it is gone, so the next build
+  # gets the name pm-vm-cloud again instead of pm-vm-cloud-1. The cost: a long outage (a Linode
+  # maintenance, a resize) can remove it too, and it re-enrols with a new tailnet address.
+  # Nothing depends on that address. The pool container keeps its own, non-ephemeral identity.
+  extra-services.tailscale = {
+    enable = true;
+    ephemeral = true;
+  };
   extra-services.incus-host.enable = true;
 }
