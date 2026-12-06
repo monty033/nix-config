@@ -365,20 +365,27 @@ case "$mem_kb" in
      fi ;;
 esac
 
-# Two hosts with one tailnet name would fight over it. pm-vm-cloud is ephemeral, so a
-# leftover node from a deleted Linode shows as offline for a while and is harmless — the
-# new machine takes the name back. A node that is online is another machine still using it.
+# A tailnet name is handed out once. While any record called pm-vm-cloud exists, the new
+# machine joins as pm-vm-cloud-1, and the trust phase below — which adds the control host's
+# remote by name — then points at a name this machine does not answer to. An ephemeral node
+# that is logged out goes at once (measured: under a second), but one whose Linode was
+# deleted without `tailscale logout` lingers: Tailscale removes it only after a delay, and a
+# record left by an older non-ephemeral install can stay for good. So every record is a
+# refusal, online or offline, and pm-vm-cloud-N counts because it is the same collision one
+# install later.
 ts_status=$(tailscale status 2>/dev/null) || ts_status=""
 if [ -z "$ts_status" ]; then
   bad "cannot read tailscale status on hermes; refusing to risk a duplicate pm-vm-cloud without checking"
 else
-  ts_line=$(printf '%s\n' "$ts_status" | grep -E "^[^[:space:]]+[[:space:]]+pm-vm-cloud[[:space:]]" | head -n 1 || true)
-  if [ -z "$ts_line" ]; then
-    ok "no node named pm-vm-cloud on the tailnet"
-  elif printf '%s' "$ts_line" | grep -q 'offline'; then
-    warn "an offline pm-vm-cloud node is left on the tailnet (deleted machine); the new one will take the name"
+  ts_nodes=$(printf '%s\n' "$ts_status" \
+    | grep -E "^[^[:space:]]+[[:space:]]+pm-vm-cloud(-[0-9]+)?[[:space:]]" \
+    | sed -E 's/^([^[:space:]]+)[[:space:]]+(pm-vm-cloud(-[0-9]+)?).*/\2 (\1)/' \
+    | tr '\n' ' ' || true)
+  ts_nodes=${ts_nodes% }
+  if [ -z "$ts_nodes" ]; then
+    ok "no pm-vm-cloud record on the tailnet; the name is free"
   else
-    bad "a pm-vm-cloud node is ONLINE on the tailnet ($(printf '%s' "$ts_line" | sed 's/[[:space:]].*//')); two hosts would share the name"
+    bad "an old pm-vm-cloud node still holds the name ($ts_nodes); Tailscale would give this one pm-vm-cloud-1. Remove it in the Tailscale admin console (Machines), or, if its machine still exists, run 'tailscale logout' on it before deleting it. Nothing was changed"
   fi
 fi
 
@@ -578,7 +585,20 @@ R
   sleep 5
 done
 if [ -z "$TT_IP" ]; then
-  die "the machine is installed and switched, but its tailnet address or the name pm-vm-cloud did not come up within 3 minutes. Check: systemctl status tailscaled-autoconnect on the target"
+  # What the tailnet calls the node, if it joined at all: the next person needs to know
+  # whether it never joined or joined under a suffixed name. --peers=false leaves only the
+  # node's own DNSName in the JSON, so one sed reads it without jq.
+  got_name=$(remote <<'R' || true
+tailscale status --json --peers=false 2>/dev/null \
+  | sed -n 's/.*"DNSName":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+R
+  )
+  got_name=${got_name%.}
+  if [ -n "$got_name" ]; then
+    die "the machine is installed and switched, but the name pm-vm-cloud did not come up within 3 minutes: the tailnet calls this node '${got_name%%.*}'. An old pm-vm-cloud record still holds the name; log that machine out ('tailscale logout' on it) and remove it in the Tailscale admin console. A re-run needs a fresh provider image, because preflight refuses a target that already runs NixOS. Log this node out ('tailscale logout' on it) before deleting the Linode, so its record goes with it"
+  else
+    die "the machine is installed and switched, but it has no tailnet name after 3 minutes. Check: systemctl status tailscaled-autoconnect on the target. A re-run needs a fresh provider image, because preflight refuses a target that already runs NixOS. Log this node out ('tailscale logout' on it) before deleting the Linode"
+  fi
 fi
 ok "tailnet address $TT_IP; hermes reaches it as pm-vm-cloud"
 phase_end
