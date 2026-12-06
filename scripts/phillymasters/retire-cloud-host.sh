@@ -52,13 +52,14 @@ set -euo pipefail
 PATH="/run/current-system/sw/bin:${PATH:-}"
 export PATH
 
-# Overridable only so a test can stand in for ssh.
+# Overridable only so a test can stand in for ssh and for the tailnet.
 SSH=${SSH:-ssh}
 TAILSCALE=${TAILSCALE:-tailscale}
 
 # The name that may be retired, and the longest the tailnet gets to drop the record.
+# The wait is overridable only so a test can shorten it.
 EXPECT_CONFIRM=pm-vm-cloud
-WAIT_TIMEOUT=120
+WAIT_TIMEOUT=${WAIT_TIMEOUT:-120}
 
 TARGET=""
 CONFIRM=""
@@ -274,7 +275,7 @@ phase_end
 # ---------------------------------------------------------------------------------------
 
 phase_begin "Waiting for the tailnet record to go"
-if ! ts_status=$(tailscale status 2>/dev/null); then
+if ! ts_status=$("$TAILSCALE" status 2>/dev/null); then
   die "$TARGET is logged out and $CONTROL has no remote for it, but tailscale status cannot be read on hermes, so the name could not be checked. Look for it in the admin console"
 fi
 
@@ -286,9 +287,9 @@ while :; do
   if [ -z "$left" ]; then break; fi
   if [ "$SECONDS" -ge "$deadline" ]; then break; fi
   sleep 2
-  ts_status=$(tailscale status 2>/dev/null) || true
+  ts_status=$("$TAILSCALE" status 2>/dev/null) || true
 done
-note_time "record cleared" "$(ms_since "$t_ns")"
+note_time "wait for record" "$(ms_since "$t_ns")"
 phase_end
 
 say "Done"
@@ -308,6 +309,7 @@ echo "                  not logged out before its machine went, or is not epheme
 echo "                  The Linode is safe to delete; the record is what would stop the next" >&2
 echo "                  install from taking the name, so remove it in the Tailscale admin" >&2
 echo "                  console (Machines): https://login.tailscale.com/admin/machines" >&2
-printf '\n%s\n' "${TIMINGS[@]}" >&2
+printf '\n' >&2
+printf '%s\n' "${TIMINGS[@]}" >&2
 printf '%-22s %6d ms\n' "total" "$(ms_since "$SCRIPT_START_NS")" >&2
 exit 1
