@@ -775,6 +775,14 @@
       modules = commonModules ++ [ ./hosts/nxc/phillymasters ];
     };
 
+    # The same pool as an Incus system container, the shape it takes when it moves between a home
+    # Incus host and a game-week cloud host (hosts/phillymasters/README.md). Not deployed yet.
+    # Named -incus until the Proxmox guest above is retired; then it takes the plain name.
+    nixosConfigurations.phillymasters-incus = nixpkgs.lib.nixosSystem {
+      specialArgs = { inherit inputs; };
+      modules = commonModules ++ [ ./hosts/phillymasters/phillymasters ];
+    };
+
     ## karakeep ##
     nixosConfigurations.karakeep = nixpkgs.lib.nixosSystem {
       specialArgs = { inherit inputs; };

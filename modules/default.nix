@@ -18,6 +18,7 @@
     ./hermes-relay.nix
     ./nookbridge.nix
     ./philly-masters.nix
+    ./incus-host.nix
     ./intel-gpu.nix
     ./pihole
   ];
