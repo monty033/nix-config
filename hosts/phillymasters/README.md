@@ -79,12 +79,18 @@ scripts/phillymasters/install-cloud-host.sh \
 ```
 
 It checks the target first and changes nothing (the image is not NixOS, `sda` is a whole-disk
-ext4 with no partition table, `sdb` is there for swap, BIOS, enough memory, no `pm-vm-cloud` node
-online on the tailnet, the age-key host has its key, the control host answers ssh and has Incus,
-the flake builds), then runs `nixos-anywhere`, copies `/etc/sops/age/keys.txt` from the other host
-straight across, activates the generation, brings the tailnet up, gives the control host its Incus
-remote for this machine, and verifies disks, Tailscale, Incus, the 8443 rule on the tailnet only,
-that remote, and key-only SSH. `--preflight-only` stops after the read-only part.
+ext4 with no partition table, `sdb` is there for swap, BIOS, enough memory, no `pm-vm-cloud`
+record on the tailnet at all, the age-key host has its key, the control host answers ssh and has
+Incus, the flake builds), then runs `nixos-anywhere`, copies `/etc/sops/age/keys.txt` from the
+other host straight across, activates the generation, brings the tailnet up, gives the control
+host its Incus remote for this machine, and verifies disks, Tailscale, Incus, the 8443 rule on
+the tailnet only, that remote, and key-only SSH. `--preflight-only` stops after the read-only
+part.
+
+The tailnet check is a refusal, not a warning: a tailnet name is handed out once, so while any
+record called `pm-vm-cloud` exists the new machine joins as `pm-vm-cloud-1` and the remote
+below, which is added by name, points at a name it does not answer to. Retire the old machine
+with `retire-cloud-host.sh` (below) before installing.
 
 The trust step is why a reinstall needs this script and not only the provider's panel: a new
 machine has a new Incus certificate and a new tailnet address, and the remote `pm-vm-home` already
@@ -99,7 +105,8 @@ written down.
 
 It does not create or delete the Linode: do that in the provider's panel, from the **Debian 12**
 image, with hermes's SSH key on it. It also does not create or move the pool container; that is
-the next step in "Moving between hosts" below.
+the next step in "Moving between hosts" below. A machine that already runs NixOS is refused, so a
+run that stops part-way is finished by hand or started again from a fresh image.
 
 ## Moving between hosts
 
@@ -162,6 +169,36 @@ the first copy, so only one refresh runs before the stop.
 The container's identity travels inside it (tailnet state, SSH host keys, files), so the address and
 the key are the same after the move and nothing outside the container needs changing. Backblaze and
 the nightly copies on hermes remain the safety net, not a stopped duplicate.
+
+## Retiring the cloud host
+
+The cloud host is deleted after a game, not left stopped, so the end of a game week is three steps
+in this order:
+
+1. move the pool home — `move-pool.sh --to home --confirm pm-vm-cloud-to-pm-vm-home`;
+2. retire the machine — `retire-cloud-host.sh --target root@pm-vm-cloud --confirm pm-vm-cloud`;
+3. delete the Linode in the provider's panel.
+
+```
+scripts/phillymasters/retire-cloud-host.sh \
+  --target root@pm-vm-cloud --confirm pm-vm-cloud [--control pm-vm-home] [--preflight-only]
+```
+
+Deleting the Linode first is what leaves the tailnet record behind, and the record is what matters:
+a tailnet name is handed out once, so while a record called `pm-vm-cloud` exists the next install
+joins as `pm-vm-cloud-1`, and `install-cloud-host.sh` then refuses to install at all (its remote is
+added by name). The script refuses while any Incus instance is on the machine — the pool, or
+anything else, has to be moved off first — then removes `pm-vm-home`'s Incus remote for
+`pm-vm-cloud`, runs `tailscale logout` on the machine, and polls until the tailnet has no
+`pm-vm-cloud*` record left, for up to two minutes.
+
+A logged-out ephemeral node goes at once (measured: under a second). A record that still lingers
+after the wait was not logged out before its machine went, or came from an install that was not
+ephemeral; the script says so, and that record has to be removed in the Tailscale admin console
+(Machines). The Linode can be deleted either way — the record lives on the tailnet, not the machine.
+
+`--preflight-only` runs the read-only checks and changes nothing. The script exits 0 when the name
+is free again, 1 when something failed or the record still lingers, 2 on a usage error.
 
 ## Rehearsal, before the pool ever moves
 
