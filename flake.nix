@@ -783,6 +783,13 @@
       modules = commonModules ++ [ ./hosts/phillymasters/phillymasters ];
     };
 
+    # The home Incus host: a small NixOS VM on Proxmox that runs the pool's container
+    # off-season (hosts/phillymasters/README.md).
+    nixosConfigurations.pm-vm-home = nixpkgs.lib.nixosSystem {
+      specialArgs = { inherit inputs; };
+      modules = commonModules ++ [ ./hosts/phillymasters/pm-vm-home ];
+    };
+
     ## karakeep ##
     nixosConfigurations.karakeep = nixpkgs.lib.nixosSystem {
       specialArgs = { inherit inputs; };

@@ -12,7 +12,7 @@ Each folder here is a host, named for its hostname (`ssh root@<folder>`), except
 | Piece | What it is | Declared in |
 | --- | --- | --- |
 | `phillymasters` | NixOS system container: the app, Litestream, Tailscale, mail | `phillymasters/`, which imports `common/pool.nix` |
-| `pm-vm-home` | small NixOS VM on the home Proxmox (not an LXC: nesting containers inside an unprivileged LXC is fragile) | `pm-vm-home/`, added once the VM is installed (it needs that machine's hardware configuration); imports `modules/incus-host.nix` |
+| `pm-vm-home` | small NixOS VM on the home Proxmox (not an LXC: nesting containers inside an unprivileged LXC is fragile) | `pm-vm-home/`, its hardware configuration checked against VM 136 on stark; imports `modules/incus-host.nix` |
 | `pm-vm-cloud` | NixOS on a rented cloud machine, any provider that can run NixOS | `pm-vm-cloud/`, added the same way |
 | Proxmox guest | today's `phillymasters`, until the cutover below; it imports the same `common/pool.nix` | `hosts/nxc/phillymasters`, deleted after the cutover |
 | bifrost | public front, unchanged: Caddy forwards to `phillymasters` on the tailnet | `hosts/bifrost` |
