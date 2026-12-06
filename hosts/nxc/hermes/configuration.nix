@@ -687,6 +687,7 @@ in
     (modulesPath + "/virtualisation/proxmox-lxc.nix")
     inputs.nix-hermes-agent.nixosModules.default
     inputs.tmux-share.nixosModules.default
+    ./philly-masters-replica-drill.nix
   ];
 
   nixpkgs.overlays = [
