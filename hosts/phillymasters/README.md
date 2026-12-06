@@ -64,21 +64,151 @@ stopped duplicate.
    (`nixos-rebuild switch --flake .#phillymasters-incus --target-host root@<tailnet address>`).
 7. Once it has run a few days, delete the Proxmox guest.
 
+## Installing the cloud host
+
+The Linode is deleted between games and created again before the next one, so installing it is a
+repeated step, not a one-off. `scripts/phillymasters/install-cloud-host.sh` does everything from
+the provider's fresh image to a host that answers to `ssh root@pm-vm-cloud` with Incus running:
+
+```
+scripts/phillymasters/install-cloud-host.sh \
+  --target root@<public-ip> \
+  --age-key-from root@<host-with-the-sops-key> \
+  --confirm root@<public-ip> \
+  [--control pm-vm-home] [--flake .#pm-vm-cloud] [--preflight-only]
+```
+
+It checks the target first and changes nothing (the image is not NixOS, `sda` is a whole-disk
+ext4 with no partition table, `sdb` is there for swap, BIOS, enough memory, no `pm-vm-cloud`
+record on the tailnet at all, the age-key host has its key, the control host answers ssh and has
+Incus, the flake builds), then runs `nixos-anywhere`, copies `/etc/sops/age/keys.txt` from the
+other host straight across, activates the generation, brings the tailnet up, gives the control
+host its Incus remote for this machine, and verifies disks, Tailscale, Incus, the 8443 rule on
+the tailnet only, that remote, and key-only SSH. `--preflight-only` stops after the read-only
+part.
+
+The read-only part really is read-only: it reaches the target with the host-key check off and no
+`known_hosts` file, so it never writes an entry, and a rebuilt Linode at an address hermes
+already knows is not mistaken for a machine that is down. From the install phase on, the address's
+old key is forgotten first. That removal uses `ssh-keygen -R`, which refuses a `known_hosts` file
+containing any malformed line anywhere; when it refuses, the script falls back to reading the file
+itself and dropping the lines for that host, so a damaged file still does not leave a stale entry
+behind.
+
+The tailnet check is a refusal, not a warning: a tailnet name is handed out once, so while any
+record called `pm-vm-cloud` exists the new machine joins as `pm-vm-cloud-1` and the remote
+below, which is added by name, points at a name it does not answer to. Retire the old machine
+with `retire-cloud-host.sh` (below) before installing, and allow Tailscale its half hour or so
+afterwards to drop an ephemeral record.
+
+The trust step is why a reinstall needs this script and not only the provider's panel: a new
+machine has a new Incus certificate and a new tailnet address, and the remote `pm-vm-home` already
+has under the name `pm-vm-cloud` points at the machine this one replaces, so every move fails
+until it is made again. The script takes a one-time token from `incus config trust add` on the
+new host, removes the old remote on the control host if there is one, and adds it again as
+`https://pm-vm-cloud:8443` — the MagicDNS name, not an address, so a changed tailnet address does
+not break it. It falls back to the node's current tailnet address, and says so, only when the name
+does not resolve on the control host. `--control` names the host that gets the remote, default
+`pm-vm-home`: the same host `move-pool.sh --control` means. The token is never printed and never
+written down.
+
+It does not create or delete the Linode: do that in the provider's panel, from the **Debian 12**
+image, with hermes's SSH key on it. It also does not create or move the pool container; that is
+the next step in "Moving between hosts" below. A machine that already runs NixOS is refused, so a
+run that stops part-way is finished by hand or started again from a fresh image.
+
 ## Moving between hosts
 
 Planned, never automatic: before a game's entries open, and after it ends.
+`scripts/phillymasters/move-pool.sh` does the move; run it from a machine that can ssh to both Incus
+hosts and to the container's tailnet address (hermes is that machine), on a clean checkout of this
+repo.
 
-1. Pre-copy while the pool runs: `incus copy phillymasters pm-vm-cloud:phillymasters` on the first
-   move, and with `--refresh` afterwards. Incus copies a running container by briefly freezing it,
-   so the site stays up. To verify: a refresh from a running instance.
-2. Stop the pool: `incus stop phillymasters`. The site is down from here.
-3. Final catch-up: the same copy with `--refresh`, or `incus move` of the stopped container (which
-   deletes the source itself).
-4. Start on the target: `incus start pm-vm-cloud:phillymasters`.
-5. Verify as in step 5 above, plus a sign-in email.
-6. Delete the source if it is still there: `incus delete phillymasters`.
+```
+# home -> cloud, for the game
+scripts/phillymasters/move-pool.sh --to cloud --confirm pm-vm-home-to-pm-vm-cloud \
+  --health-url https://phillymasters.win/healthz
 
-Moving home is the same with the hosts swapped.
+# cloud -> home, after the game
+scripts/phillymasters/move-pool.sh --to home --confirm pm-vm-cloud-to-pm-vm-home
+```
+
+`--confirm` must name the move exactly as `<source>-to-<target>`; a wrong or missing word stops it
+before a byte is copied. `--container` defaults to `phillymasters` and exists for the throwaway
+`moveprobe`. `--precopy-only` copies and refreshes, then stops, leaving the site up on the source.
+`--health-url` is optional; when given, it is polled for HTTP 200 for two minutes after the target
+starts. It is safe to re-run: a stopped copy from an earlier pre-copy is refreshed, not copied again.
+
+What it does, in this order:
+
+1. **Preflight, read-only.** The control host, its remote, both Incus servers, the container on the
+   source (present and RUNNING), the target (no copy, or a STOPPED one from an earlier pre-copy; a
+   RUNNING copy is refused, because two would run), and free space on the target (the container's
+   size plus 1 GiB). It records the tailnet IPv4 and the SSH host key hermes expects, to check
+   against after the move.
+2. **Pre-copy while the pool runs.** `incus copy --stateless`, then
+   `incus copy --refresh --stateless`. `--stateless` is required: a plain copy of a running
+   container asks CRIU to dump its state and fails with "Can't dump nested uts namespace". It is a
+   stateless filesystem copy, not a freeze — the site keeps serving, and the copy is a snapshot that
+   will be stale by the time it lands, which is why step 3 refreshes it again.
+3. **Cut over.** `incus stop` the source (downtime starts), `incus copy --refresh --stateless`
+   catches the copy up, `incus start` the target. The source is not deleted here: it stays stopped as
+   the fallback until the target has been verified.
+4. **Verify.** Target RUNNING and source STOPPED; the same tailnet IPv4 and SSH host key as recorded;
+   SSH from hermes answers (polled every two seconds for up to five minutes; downtime ends at the
+   first answer); the container's own `systemctl is-system-running` is `running` (a `degraded` state
+   fails, with the failed units printed); and `--health-url`, if given, returns 200.
+5. **Roll back on any verification failure.** Stop the target, start the source, wait for SSH at the
+   same address, and exit non-zero. The target copy is left STOPPED for inspection.
+6. **Delete the source** only after verification passes, then print the per-step times and the
+   downtime.
+
+All Incus commands run on `pm-vm-home`, the control host: trust is configured one way — home has a
+remote for `pm-vm-cloud`, the cloud has none for home — so both directions run from home, addressing
+home as `local:` and the cloud as `pm-vm-cloud:`. That remote is made by `install-cloud-host.sh`'s
+trust phase and is made again on every reinstall, because the new machine has a new certificate and
+a new address. Unix commands reach the two hosts as `root@<host>`; root's login shell there is fish,
+so the script feeds a bash script over stdin rather than depending on the login shell.
+
+Measured on a rehearsal with the 1.8 GB `moveprobe`, both directions, Incus 7.0.2: first copy
+24–65 s, refresh while running 11–22 s, stop ~2.5 s, final refresh 6–12 s, start under 1 s, and
+downtime (stop to SSH answering on the target) 21–36 s. A run that reuses an existing pre-copy skips
+the first copy, so only one refresh runs before the stop.
+
+The container's identity travels inside it (tailnet state, SSH host keys, files), so the address and
+the key are the same after the move and nothing outside the container needs changing. Backblaze and
+the nightly copies on hermes remain the safety net, not a stopped duplicate.
+
+## Retiring the cloud host
+
+The cloud host is deleted after a game, not left stopped, so the end of a game week is three steps
+in this order:
+
+1. move the pool home — `move-pool.sh --to home --confirm pm-vm-cloud-to-pm-vm-home`;
+2. retire the machine — `retire-cloud-host.sh --target root@pm-vm-cloud --confirm pm-vm-cloud`;
+3. delete the Linode in the provider's panel.
+
+```
+scripts/phillymasters/retire-cloud-host.sh \
+  --target root@pm-vm-cloud --confirm pm-vm-cloud [--control pm-vm-home] [--preflight-only]
+```
+
+The script refuses while any Incus instance is on the machine — the pool, or anything else, has to
+be moved off first — then removes `pm-vm-home`'s Incus remote for `pm-vm-cloud`, and says the
+Linode can be deleted. That remote points at an address that is about to disappear, and the pool's
+commands would hang on it.
+
+There is no logout step, and it is not an omission. `pm-vm-cloud` is an ephemeral tailnet node, so
+Tailscale removes its record by itself once the machine is gone, typically about half an hour
+later. Until it does, the name is still taken: a tailnet name is handed out once, so a record
+called `pm-vm-cloud` makes the next install join as `pm-vm-cloud-1`, and `install-cloud-host.sh`
+refuses to install at all (its remote is added by name). That refusal is the guard, not this
+script: a reinstall inside the window waits for the record to go, or removes it in the Tailscale
+admin console (Machines). The record lives on the tailnet, not on the Linode, so the Linode can be
+deleted straight after step 2.
+
+`--preflight-only` runs the read-only checks and changes nothing. The script exits 0 when the
+machine is retired, 1 when something failed, 2 on a usage error.
 
 ## Rehearsal, before the pool ever moves
 
@@ -87,12 +217,11 @@ With a throwaway container (`moveprobe`) on the same profiles, joined to the tai
 - pm-vm-home → pm-vm-cloud → pm-vm-home, timing each step;
 - after each move: same tailnet address, same SSH host key, a file written before the move is
   still there;
-- `--refresh` from a running container works as step 1 assumes;
+- `--refresh` from a running container works as step 2 assumes;
 - with the pool: once to pm-vm-cloud and back, before the ~26 February dress rehearsal.
 
 ## Still to verify
 
-- `incus copy --refresh` from a running instance on this Incus version.
 - Tailscale keeps its address when its state directory is moved and the old node is gone (expected:
   the identity is the state).
 - A NixOS container's own firewall (`pool.nix` uses iptables `raw` rules) inside an Incus host that
