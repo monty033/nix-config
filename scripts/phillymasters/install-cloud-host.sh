@@ -129,6 +129,87 @@ SSH_OPTS=(-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept
 PUBKEY="$HOME/.ssh/id_ed25519.pub"
 PRIVKEY="$HOME/.ssh/id_ed25519"
 
+# accept-new, not yes: the first connection to a fresh Linode, to a reinstalled system and to
+# the tailnet name is to a key nobody has authenticated yet, so refusing an unknown key would
+# make the install impossible. What is *not* accepted is a changed key for a host hermes
+# already knows — and an install changes exactly those. forget_host_key below clears the
+# entries this script knows are replaced; a key that changes for any other reason still stops
+# the connection instead of being accepted.
+# Overridable so the removal can be tested against a copy instead of the real file.
+KNOWN_HOSTS=${KNOWN_HOSTS:-"$HOME/.ssh/known_hosts"}
+KNOWN_HOSTS_BACKED_UP=0
+
+# forget_host_key <name-or-address> [<dns-name>] removes the known_hosts entries for a host
+# whose key an install replaces. Members are compared exactly, never as substrings: forgetting
+# 198.51.100.4 must not forget 198.51.100.45, and forgetting pm-vm-cloud must not forget
+# pm-vm-cloudx. The optional second argument also removes field members of the form
+# <dns-name>.<something> — the MagicDNS FQDN, whose tailnet domain is not written down here.
+# A line whose comma-separated host list matches is removed whole; keeping the other members
+# would mean rewriting a key line into a different host list, which is more ways to be wrong.
+# Hashed entries (|1|...) are left alone: their hosts cannot be read, and the ssh-keygen path
+# below is what can still match those.
+forget_host_key() {
+  local host=$1 dns=${2:-} line field member drop tmp st
+  local -a members fqdn_members
+  [ -f "$KNOWN_HOSTS" ] || return 0
+  if [ "$KNOWN_HOSTS_BACKED_UP" = 0 ]; then
+    cp -p -- "$KNOWN_HOSTS" "${KNOWN_HOSTS}.bak-install-cloud-host" 2>/dev/null || true
+    KNOWN_HOSTS_BACKED_UP=1
+  fi
+
+  # ssh-keygen is the tool that knows every form of the file, but it is not guaranteed to be
+  # on this machine's PATH, so it is the fast path and not the only one.
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    st=0
+    ssh-keygen -R "$host" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || st=$?
+    ssh-keygen -R "[$host]:22" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || st=$?
+    if [ -n "$dns" ]; then
+      # Collect first, then call ssh-keygen: it rewrites the file, and reading it in the same
+      # loop that writes it is how a half-rewritten known_hosts is read.
+      fqdn_members=()
+      while IFS= read -r line || [ -n "$line" ]; do
+        field=${line%%[[:space:]]*}
+        case "$field" in '#'*|'|'*) continue ;; esac
+        IFS=, read -ra members <<< "$field"
+        for member in "${members[@]}"; do
+          case "$member" in "$dns".*) fqdn_members+=("$member") ;; esac
+        done
+      done < "$KNOWN_HOSTS"
+      for member in "${fqdn_members[@]}"; do
+        ssh-keygen -R "$member" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || st=$?
+      done
+    fi
+    # It returns 0 whether it removed something or nothing matched. A non-zero status means it
+    # refused to touch the file at all — one malformed line anywhere is enough — so fall
+    # through to the parser below rather than leave the stale entry in place.
+    if [ "$st" = 0 ]; then return 0; fi
+  fi
+
+  # No ssh-keygen: rewrite the file, dropping whole lines whose host list matches.
+  tmp=$(mktemp "${KNOWN_HOSTS}.XXXXXX") || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    field=${line%%[[:space:]]*}
+    drop=0
+    case "$field" in
+      '#'*|'|'*) ;;
+      *)
+        IFS=, read -ra members <<< "$field"
+        for member in "${members[@]}"; do
+          if [ "$member" = "$host" ] || [ "$member" = "[$host]:22" ] ||
+             { [ -n "$dns" ] && [ "${member#"$dns".}" != "$member" ]; }; then
+            drop=1
+            break
+          fi
+        done
+        ;;
+    esac
+    if [ "$drop" = 0 ]; then printf '%s\n' "$line"; fi
+  done < "$KNOWN_HOSTS" > "$tmp"
+  # cat into the original file, not mv over it, so its mode and owner stay as they were.
+  cat "$tmp" > "$KNOWN_HOSTS"
+  rm -f "$tmp"
+}
+
 # Remote commands go over stdin and run under bash. Root's login shell on the installed host
 # is fish (the same as on the pool host), and `stamp=$(date …)` is a syntax error in fish. A
 # remote step should not depend on what someone's shell is.
@@ -323,9 +404,9 @@ fi
 phase_begin "Installing NixOS (nixos-anywhere)"
 
 # The image's host key and the installed system's host key are different keys. Forget the
-# old one before nixos-anywhere connects, and before this script connects after the reboot.
-ssh-keygen -R "$DEST_ADDR" >/dev/null 2>&1 || true
-ssh-keygen -R "[$DEST_ADDR]:22" >/dev/null 2>&1 || true
+# old one before nixos-anywhere connects, so its own ssh and kexec are not stopped by it.
+forget_host_key "$DEST_ADDR" ||
+  warn "could not remove the old key for $DEST_ADDR from $KNOWN_HOSTS; delete it by hand if ssh refuses the new one"
 
 # A private directory holding exactly what nixos-anywhere copies into the new system's root
 # before it boots: hermes's public key as root's authorized key, so the wait in phase 3 can
@@ -355,8 +436,23 @@ phase_end
 # ---------------------------------------------------------------------------------------
 
 phase_begin "Waiting for SSH on the new system"
+
+# The installed system has just created its own host keys, so the image's entry (and anything
+# nixos-anywhere's kexec added for this address) is stale. Forget it again now that the
+# install has returned: the first ssh below must not meet an old key.
+forget_host_key "$DEST_ADDR" ||
+  warn "could not remove the old key for $DEST_ADDR from $KNOWN_HOSTS; delete it by hand if ssh refuses the new one"
+
 deadline=$((SECONDS + 300))
-until "$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" "$TARGET" true 2>/dev/null; do
+while :; do
+  if ssh_out=$("$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" "$TARGET" true 2>&1); then
+    break
+  fi
+  case "$ssh_out" in
+    *"Host key verification failed"*|*"REMOTE HOST IDENTIFICATION HAS CHANGED"*)
+      die "ssh refused the key at $TARGET: hermes still holds the old host key for that address and the installed system has a new one. The machine is installed and booting; remove the stale entry from $KNOWN_HOSTS and finish by hand (or rerun once the entry is gone). Nothing else has been changed"
+      ;;
+  esac
   if [ "$SECONDS" -ge "$deadline" ]; then
     die "the install finished but the new system has not answered ssh for 5 minutes. It may still be booting or may have failed to boot; check the provider's console. Nothing else has been changed"
   fi
@@ -414,6 +510,12 @@ then
   die "the system is active but tailscaled-autoconnect failed to restart; it has no tailnet address, so it cannot be reached by name. Check: journalctl -u tailscaled-autoconnect"
 fi
 
+# hermes already knows the name pm-vm-cloud from the machine this one replaces, and that
+# machine's key is not this one's. Forget the short name and whatever MagicDNS FQDN it was
+# recorded under, so the check below meets the new key rather than a stale one.
+forget_host_key pm-vm-cloud pm-vm-cloud ||
+  warn "could not remove the old pm-vm-cloud key from $KNOWN_HOSTS; delete it by hand if ssh refuses the new one"
+
 # Two things have to be true before the name is usable: the node has an address, and hermes
 # can reach it by name. Both are polled because enrolment takes a few seconds after the unit
 # returns.
@@ -424,8 +526,15 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 tailscale ip -4 2>/dev/null | head -n 1
 R
 )
-  if [ -n "$TT_IP" ] && "$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" root@pm-vm-cloud true 2>/dev/null; then
-    break
+  if [ -n "$TT_IP" ]; then
+    if name_out=$("$SSH" "${SSH_OPTS[@]}" -i "$PRIVKEY" root@pm-vm-cloud true 2>&1); then
+      break
+    fi
+    case "$name_out" in
+      *"Host key verification failed"*|*"REMOTE HOST IDENTIFICATION HAS CHANGED"*)
+        die "the new system is on the tailnet but hermes refuses the host key for pm-vm-cloud: a stale entry remains in $KNOWN_HOSTS (a hashed one is left alone). The machine is installed, active and on the tailnet; remove that entry by hand to reach it by name"
+        ;;
+    esac
   fi
   TT_IP=""
   sleep 5
