@@ -60,43 +60,79 @@ by MagicDNS from the laptop.
 `opencode-server.service` declaratively loads OpenChamber Claude (`@openchamber/opencode-claude` 1.3.7) and Goal (`opencode-goal-plugin` 1.2.0) from pinned Nix packages via `OPENCODE_CONFIG_CONTENT`. The Goal package is also in Murdock's profile: OpenCode v2 advertises its remote TUI component, and the local matching package makes that component available without a runtime npm fetch. Claude's Agent SDK integration requires the Claude Code CLI on the Hermes service PATH; authentication remains the user's normal Claude CLI state. Review Goal's `verify-cmd` configuration before use: it runs a command to verify goal completion.
 
 Three agents are declared in the same config, on top of the untouched built-ins:
-`orchestrator` (Opus, primary, `default_agent`) plans and verifies; `worker`
-(DeepSeek Flash, subagent) implements one bounded change; `scout` (Haiku,
-subagent) answers read-only questions. `default_agent` is what a client gets when
-it names no agent, so it applies to the laptop TUI, the web UI and raw API calls;
-the tier dispatcher always passes an agent and only accepts `build` or `plan`, so
-the team cannot be started through it yet.
+`orchestrator` (Opus, primary) plans and verifies; `worker` (DeepSeek Flash,
+subagent) implements one bounded change; `scout` (Haiku, subagent) answers
+read-only questions. `default_agent` is `build`, the direct-working agent, so a
+session a person starts by hand is not handed orchestration rules they did not
+ask for; a client that names no agent gets it, which covers the laptop TUI, the
+web UI and raw API calls. Switch an individual session to `orchestrator` when the
+team should run it — a session that already has an agent keeps it. The tier
+dispatcher always passes an agent and only accepts `build` or `plan`, so the team
+cannot be started through it yet.
 
-Restrictions use the `permission` object, keyed by tool name: the orchestrator
-has `edit = "deny"` and a `task` map that denies everything except `scout` and
-`worker`, so the delegation tool stays but its menu is those two and a call
-naming anything else is refused; the worker has `task = "deny"` and therefore no
-delegation tool at all, which means a worker does its own discovery instead of
-passing it on; the scout has `edit`, `shell`, `execute`, `task`, `question` and
-`webfetch` denied, so it works through read, glob, grep, skill and websearch. A
-list of `{action,resource,effect}` rules written under `permissions` is not the
-same thing: 2.4.4 passes it into the model request body and enforces nothing, and
-with that shape an orchestrator delegated happily to `general`. `task` is the
-name 2.4.4 accepts for the delegation key; the enforced rule and the refusal say
-`subagent`, so a future version dropping the alias would silently stop applying
-it — re-check the refusal after any OpenCode upgrade. Per-agent instructions go
-in `instructions`; the older `prompt` key reaches the raw config echo but never
-the agent.
+A session also stores its own model, and selecting an agent does not change that
+model; the agent's `model` only decides the first request of a session that has
+not picked one. The config therefore sets a root `model` as well
+(`claude-code/claude-opus-5-5[1m]`, the only Opus 5.5 id the Claude plugin
+publishes, so it has to match the catalog exactly). That root value governs every
+session without an agent model of its own — including a hand-started `build`
+session from the TUI, the web UI or a raw API call, which now runs Opus 5.5 [1m]
+by default rather than whatever was newest. Without it a fresh session landed on
+the newest available model, which is how the orchestrator spent a day running on
+DeepSeek while doing the work itself.
 
-These are tool restrictions, not a sandbox. Orchestrator and worker keep the
-shell (the orchestrator has to read diffs and test output to verify work), and
-the shell can write a file, so "cannot edit" means the edit tool is absent, not
-that the filesystem is safe. The open hole is the credential: the service puts
+Restrictions use the `permission` object, keyed by tool name. The orchestrator
+has `edit = "deny"`, and that one rule removes every tool that writes a file
+because `write`, `patch` and `apply_patch` each assert the `edit` action on
+their own execution path; it also has `execute = "deny"`, `webfetch = "deny"` and
+`websearch = "deny"`, `shell` denied with an allowlist of `git status *`,
+`git diff *`, `git log *` and `git show *`, and a `task` map that denies
+everything except `scout` and `worker`, so the delegation tool stays but its menu
+is those two and a call naming anything else is refused; the worker has
+`task = "deny"` and therefore no delegation tool at all, which means a worker does
+its own discovery instead of passing it on; the scout has `edit`, `shell`,
+`execute`, `task`, `question` and `webfetch` denied, so it works through read,
+glob, grep, skill and websearch — and that search does carry a query off the
+host, so the scout is not containment of what it reads either. The keyed
+object is what 2.4.4 enforces: it normalises into an ordered rule list (visible
+in `opencode debug config`), `"*"`
+sorts first, and the last matching rule wins, so the named allows must sort after
+it. Adding a `permissions` list next to the keyed object drops the list — verified
+with `opencode debug config` on a config carrying both — so the two shapes are not
+interchangeable and only one of them runs. `task` is the name 2.4.4 accepts for
+the delegation key; the enforced rule and the refusal say `subagent`, so a future
+version dropping the alias would silently stop applying it — re-check the refusal
+after any OpenCode upgrade. Per-agent instructions go in `instructions`; the older
+`prompt` key reaches the raw config echo but never the agent.
+
+These are tool restrictions, not a sandbox. The orchestrator is a planner: it has
+no edit tools and no shell beyond reading git, and no Code Mode, so a worker is
+the only agent it can hand work to that has hands, which turns delegation from
+advice the model can ignore into the cheap way to make progress. It is a
+deterrent, not a wall: `--output=<file>` on an allowed `git diff` writes a file, a
+repository that sets `diff.external` runs that program, `git log -p` runs textconv
+filters by default, and `git diff` runs them with `--textconv` or
+`diff.textconv=true`. Worker keeps the full shell (it builds and tests), and the
+shell can write a file, so "cannot edit" means the edit tool is absent, not that
+the filesystem is safe. The open hole is the credential: the service puts
 `OPENCODE_SERVER_PASSWORD` in the environment and in
-`/run/secrets/opencode-server-env`, so anything with a shell already has it, and
-anything that can read that file and make an HTTP request (Code Mode's `fetch`)
-can get it too — either way it can call this server's own API and open a `build`
-session, which has the edit tools. Closing that means a credential an ordinary
-child cannot read. Code Mode's `execute` also exposes `tools.automation.*`, which
-`permission.task` does not cover; the scout has `execute` denied, but orchestrator
-and worker do not, and that surface has not been evaluated here. Scout's `read` is
-still a read, which is why its `webfetch` is denied: it should not be able to send
-what it reads anywhere.
+`/run/secrets/opencode-server-env`, so the worker already has it and the
+orchestrator can read that file even with its shell gone. The worker can spend
+it — it calls this server's own API and opens a `build` session, which has the
+edit tools — and the orchestrator can still ask the worker to do that: with Code
+Mode denied and `webfetch` and `websearch` denied, the orchestrator has no route
+to spend the credential itself, but delegation is a route, so this remains a
+hole. Closing it means a credential an ordinary child cannot read. Code Mode's
+`execute` also exposes `tools.automation.*`, which `permission.task` does not
+cover, so `execute` is denied on the orchestrator and the scout; the worker keeps
+it, and that surface has not been evaluated here. Denying `execute` also removes
+the Goal plugin's `goal_*` tools, which are Code Mode tools in this config, so a
+goal does not belong on an orchestrator session. Scout's `read`
+is still a read; it has `webfetch` denied so it cannot post what it reads to a
+URL, but `websearch` is allowed because search is the job — a query does leave
+the host, so this is not containment of what the scout reads, and the
+orchestrator can reach that same outbound search through the scout it delegates
+to.
 
 The service PATH adds `bash`, `git`, `ripgrep`, `jq` and `nodejs` on top of what
 NixOS already provides (coreutils, findutils, grep, sed), because without them a
