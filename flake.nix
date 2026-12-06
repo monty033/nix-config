@@ -488,6 +488,7 @@
       opencode-goal-plugin = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/opencode-goal-plugin.nix { };
       opencode-api = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/opencode-api.nix { };
       provider-usage-graph = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/provider-usage-graph.nix { };
+      logseq-db = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/logseq-db.nix { };
       # Antigravity CLI carries an unfree licence, and `legacyPackages` above
       # defaults to allowUnfree = false, which makes the licence check fail
       # evaluation rather than the build. This instantiation permits it; hosts
