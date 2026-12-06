@@ -18,20 +18,20 @@
   boot.loader.grub.efiSupport = false;
   boot.loader.grub.devices = [ "/dev/sda" ];
 
-  # The address the throwaway first-boot image set, now declared here so a rebuild
-  # cannot lose it. Static rather than DHCP: the pool's tailnet and the Incus API
-  # depend on this host being reachable at a known address, and a changed lease
-  # would be a surprise. ens18 is the virtio interface's slot-based name. If .136
-  # is inside the router's DHCP pool, reserve it there; nothing here can.
-  networking.useDHCP = false;
-  networking.interfaces.ens18.ipv4.addresses = [
-    {
-      address = "192.168.86.136";
-      prefixLength = 24;
-    }
-  ];
-  networking.defaultGateway = "192.168.86.1";
-  # Nameservers come from extra-services.tailscale: MagicDNS first, then 1.1.1.1.
+  # Addressing is DHCP: no address is pinned here, and none should be. The host's
+  # stable name is its tailnet identity, which extra-services.tailscale below gives
+  # it on the first switch; the LAN address is only how it is reached until then.
+  # Nothing depends on a particular lease, and no tailnet address is written down
+  # anywhere in this folder: Tailscale assigns it.
+  networking.useDHCP = true;
+
+  # Deny by default, and part of this first switch rather than later polish. The
+  # openings are only what the machine needs: SSH (22, opened by services.openssh)
+  # for the first reach over the LAN, the Incus API (8443) on tailscale0 only, and
+  # the container bridge, which modules/incus-host.nix trusts so containers can
+  # reach their gateway. Once the tailnet is proven, SSH can be narrowed to
+  # tailscale0 and the LAN opening dropped.
+  networking.firewall.enable = true;
 
   # The way in for deploys and for nixos-rebuild --target-host. The keys are in
   # hosts/common; this only makes sure the daemon stays on across a switch.

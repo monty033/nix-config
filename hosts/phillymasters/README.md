@@ -17,6 +17,10 @@ Each folder here is a host, named for its hostname (`ssh root@<folder>`), except
 | Proxmox guest | today's `phillymasters`, until the cutover below; it imports the same `common/pool.nix` | `hosts/nxc/phillymasters`, deleted after the cutover |
 | bifrost | public front, unchanged: Caddy forwards to `phillymasters` on the tailnet | `hosts/bifrost` |
 
+`pm-vm-home` takes its LAN address by DHCP and its stable name from the tailnet: no address for
+it is written down in this folder, and nothing should depend on one. Its first switch is what
+gives it that identity, and the deny-by-default firewall goes on with it.
+
 Both Incus hosts take `incus-lts` from the same nixpkgs and declare the same storage pool,
 bridge (`incusbr0`, `10.70.0.1/24`) and profiles (`default`, plus `pool`: nesting and
 `/dev/net/tun`). The Incus API listens on port 8443, and each host's firewall allows it only on `tailscale0`.
