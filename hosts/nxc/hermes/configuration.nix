@@ -51,42 +51,85 @@ let
   #
   # Things about this schema that are easy to get wrong on 2.4.4:
   #  - per-agent instructions live in `instructions`. The older `prompt` key is
-  #    kept in the raw config echo but never reaches the agent's request body.
+  #    kept in the raw config echo but, as the 2.4.4 config reader is written,
+  #    never reaches the agent's request body. This config uses `instructions`; if
+  #    an orchestrator ever ignores a rule written there, suspect this first.
   #  - restrictions belong under `permission`, keyed by tool name, with a `"*"`
   #    entry as the fallback and named entries as exceptions. The keyed object is
   #    what becomes the agent's enforced rule list (visible as `permissions` in
-  #    `debug config`). A list written under `permissions` instead is passed into
-  #    the model request body and enforces nothing: with it, an orchestrator told
-  #    to delegate to `general` did so.
+  #    `debug config`). A `permissions` list written on an agent in this config
+  #    shape is ignored rather than merged: a list placed next to the keyed object
+  #    disappeared from `debug config`, leaving only the keyed rules.
   #  - the enforced list is ordered and the last matching rule wins, so `"*"`
   #    must come before the named allows. `builtins.toJSON` sorts attribute names
   #    and `"*"` sorts first, which is what produces the right order here; a key
   #    added later could change that, so re-read the order in `debug config` if
   #    this block grows.
   #
-  # What these restrictions are and are not. `edit = "deny"` removes the edit and
-  # write tools from the agent; it is not a sandbox. Orchestrator and worker keep
-  # `shell` (the orchestrator must read diffs and test output to verify work), and
-  # shell can write a file. Scout is the exception: its `shell` is denied, so it
-  # works through read, glob and grep only. Instructions say the rest.
+  # What these restrictions are and are not. `edit = "deny"` removes every tool
+  # that writes to a file: each of them asserts the `edit` action on its own
+  # execution path, so one deny covers `write`, `patch` and `apply_patch` alike.
+  # It is not a sandbox. The orchestrator also has `shell` denied, with an
+  # allowlist of `git status *`, `git diff *`, `git log *` and `git show *` so
+  # it can read what a worker changed; `webfetch` and `websearch` denied, so it
+  # has no route of its own to send what it reads off the machine — though it can
+  # still send text out through the scout or worker it delegates to, so that is a
+  # claim about its own tools, not containment; and `execute` denied, so Code
+  # Mode's automation tools cannot run a command for it. What is
+  # left is a planner: the cheap way to get work done is to send it to worker, so
+  # delegation stops being a request the model can decline and becomes the only
+  # route with hands. It is still a deterrent, not a wall: passing
+  # `--output=<file>` to an allowed `git diff` writes a file, a repository that
+  # sets `diff.external` runs that program, `git log -p` runs textconv filters by
+  # default, and `git diff` runs them with `--textconv` or `diff.textconv=true`.
+  # So the claim is not that the orchestrator cannot touch a file; it is that it
+  # cannot do so without deliberately working around the allowlist, which is the
+  # failure this is here to stop. Worker keeps full shell: it is the one that
+  # builds and tests. Scout has no shell either; it works through read, glob,
+  # grep, skill and websearch, and that search can carry what it reads off the
+  # machine, so scout is not containment either.
   #
   # Known hole, not fixed here: the service passes OPENCODE_SERVER_PASSWORD into
-  # the environment, so anything with shell can call this server's own API and
-  # open a `build` session, which has the edit tools. A credential an ordinary
-  # child cannot read is the fix; it is a separate change.
+  # the environment and writes it to `/run/secrets/opencode-server-env`, so the
+  # worker (which keeps shell) holds it, and the orchestrator can still `read`
+  # that file even with its shell gone. The worker can spend it — it calls this
+  # server's own API and opens a `build` session, which has the edit tools — and
+  # the orchestrator can ask the worker to do that. With Code Mode, shell,
+  # webfetch and websearch all denied, the orchestrator has no route to spend the
+  # credential itself; delegation is a route it does have. A credential an
+  # ordinary child cannot read is the fix; separate change.
   opencode-server-config = pkgs.writeText "opencode-server-config.json" (builtins.toJSON {
     plugins = [
       "${opencode-claude}/lib/node_modules/@openchamber/opencode-claude"
       "${opencode-goal-plugin}/share/opencode-goal-plugin"
     ];
-    default_agent = "orchestrator";
+    # A session stores its own model and selecting an agent does not change it, so
+    # the agent's `model` only decides the first request of a session that has not
+    # picked one. Without a root default that first request lands on the newest
+    # available model, which is how the orchestrator spent a day on DeepSeek before
+    # anyone noticed. This root value is therefore the default for every session
+    # that has no agent model of its own, a hand-started `build` session included;
+    # Opus is the seat, and the workers below carry their own models.
+    # The `[1m]` suffix is the only Opus 5.5 the Claude plugin publishes, so the id
+    # has to match the catalog exactly for this to be the seat it is meant to be.
+    model = "claude-code/claude-opus-5-5[1m]";
+    # What a client gets when it names no agent. `build` is the direct-working
+    # agent, so a session started by hand does not inherit orchestration rules it
+    # did not ask for; switch an individual session to `orchestrator` when the team
+    # should run it. A session that already has an agent keeps it.
+    default_agent = "build";
     agent = {
       orchestrator = {
         description = "Plans the work, delegates to workers, verifies what they report";
         mode = "primary";
         model = "claude-code/claude-opus-5-5[1m]";
         instructions = ''
-          You plan and verify; you do not edit files yourself.
+          You plan and verify; you do not edit files yourself, and you do not
+          run work in the shell. Only git inspections are allowed, and each
+          rule needs its argument: `git status --short`, `git diff HEAD`,
+          `git show HEAD`, `git log -n 5`. A git command with no argument
+          matches no rule and is refused. Every other command, and every fetch,
+          is refused, so a task that needs one goes to worker.
 
           Break the request into the smallest units that can be checked
           independently. Send discovery to scout and implementation to worker,
@@ -94,11 +137,15 @@ let
           acceptance test it needs, because a worker sees nothing of this
           conversation.
 
-          When a worker reports, treat the report as a claim: read the diff and
-          the test output yourself before accepting it. If the work is wrong,
-          say what is wrong and send it back with the correction rather than
-          fixing it yourself. Writing files through the shell is the same
-          shortcut by another route, and it is not allowed either.
+          When a worker reports, treat the report as a claim. Read the change
+          yourself with `git diff HEAD` and `git status --short` (an unqualified
+          diff misses staged-only and untracked work), and read the files it
+          touched.
+          Ask the worker to write gate output to a file and tell you the path, so
+          you are reading the gate's own words rather than its summary of them.
+          If you need a command run, send that to worker as its own unit. If the
+          work is wrong, say what is wrong and send it back with the correction
+          rather than fixing it yourself.
 
           Report to the user in plain language: what changed, what you verified,
           and what still needs their decision.
@@ -109,8 +156,34 @@ let
         # and the refusal both say `subagent`. If a future version drops the
         # `task` alias the restriction would stop applying without an error, so
         # re-check the delegation refusal after any OpenCode upgrade.
+        #
+        # `shell` is denied with a git-only allowlist so the orchestrator can
+        # read a diff or a log without being able to run anything else. The keyed
+        # object is what 2.4.4 enforces: it normalises into an ordered rule list
+        # (visible in `opencode debug config`), `"*"` sorts first under
+        # `builtins.toJSON`, and the last matching rule wins, so the named allows
+        # must sort after it. Spelling these `git status*` would also match
+        # `git statusfoo`, so the space is load-bearing. Verified: adding a
+        # `permissions` list next to this keyed object drops the list entirely, so
+        # do not mix the two shapes — whatever the list says, only these rules run.
+        #
+        # `execute` is denied too. Code Mode exposes `tools.automation.*`, which
+        # carries a shell action of its own and is not covered by the `shell` rule;
+        # leaving it open would have put back the hands this change removes. It
+        # also removes the Goal plugin's `goal_*` tools, which are Code Mode tools
+        # here, so a goal does not belong on an orchestrator session.
         permission = {
           edit = "deny";
+          execute = "deny";
+          webfetch = "deny";
+          websearch = "deny";
+          shell = {
+            "*" = "deny";
+            "git status *" = "allow";
+            "git diff *" = "allow";
+            "git log *" = "allow";
+            "git show *" = "allow";
+          };
           task = {
             "*" = "deny";
             scout = "allow";
@@ -149,9 +222,11 @@ let
           something is not there instead of guessing.
         '';
         # No shell, no Code Mode, no delegation, no outbound fetch: this agent's
-        # job is local discovery, and a fetch would be a way to send what it reads
-        # somewhere. `read` is still a read: a file the service user can open, this
-        # agent can open too.
+        # job is local discovery. `websearch` stays allowed because search is part
+        # of that job, and a query does carry text off the machine, so this is not
+        # containment of what the scout reads — it only cannot post a body to a
+        # URL it chooses. `read` is still a read: a file the service user can open,
+        # this agent can open too.
         permission = {
           edit = "deny";
           shell = "deny";
