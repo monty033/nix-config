@@ -790,6 +790,16 @@
       modules = commonModules ++ [ ./hosts/phillymasters/pm-vm-home ];
     };
 
+    # The cloud Incus host: a Linode that runs the pool's container during a game
+    # (hosts/phillymasters/README.md). Installed with nixos-anywhere, hence disko.
+    nixosConfigurations.pm-vm-cloud = nixpkgs.lib.nixosSystem {
+      specialArgs = { inherit inputs; };
+      modules = commonModules ++ [
+        disko.nixosModules.disko
+        ./hosts/phillymasters/pm-vm-cloud
+      ];
+    };
+
     ## karakeep ##
     nixosConfigurations.karakeep = nixpkgs.lib.nixosSystem {
       specialArgs = { inherit inputs; };
