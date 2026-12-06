@@ -62,7 +62,7 @@
     enable = false;
     bindAddress = "127.0.0.1";
     port = 3440;
-    publicOrigin = "https://phillymasters.montycasa.com";
+    publicOrigin = "https://phillymasters.win";
     # Patrick's own address, and a placeholder until Andrew's is known. The
     # placeholder cannot receive mail and is not a working administrator; it is
     # only here because the application refuses to start without exactly two.
@@ -228,9 +228,33 @@
       # the guest itself, only Caddy, or another process on this host, can reach
       # the port and set the X-Forwarded-For header the application keys rate
       # limits on. The page is public; /admin and /me sit behind its login.
+      #
+      # The public name. The guest serves the application and its publicOrigin
+      # is this same name, so links in mail and the pages people land on agree.
+      "phillymasters.win" = {
+        protocol = "http";
+        upstream = "http://phillymasters:3440";
+      };
+
+      # The application accepts form posts and builds links for a single origin
+      # and its cookies are host-only, so www.phillymasters.win and
+      # phillymasters.montycasa.com redirect to https://phillymasters.win rather
+      # than serving a second copy. 302 rather than a permanent code so this
+      # stays reversible; the upstream is never reached while the redirect is in
+      # place, and the renderer requires the field.
+      "www.phillymasters.win" = {
+        protocol = "http";
+        upstream = "http://phillymasters:3440";
+        extraRoutes = ''
+          redir https://phillymasters.win{uri} 302
+        '';
+      };
       "phillymasters.montycasa.com" = {
         protocol = "http";
         upstream = "http://phillymasters:3440";
+        extraRoutes = ''
+          redir https://phillymasters.win{uri} 302
+        '';
       };
     };
 
