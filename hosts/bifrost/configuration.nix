@@ -53,11 +53,13 @@
     mode = "0400";
   };
 
-  # The Philly Masters Pool. It runs here, not on a LAN host, because that keeps
-  # its only listener on loopback: no port to open, nothing to narrow, and
-  # nothing on the LAN or the tailnet can reach the server around Caddy.
+  # The Philly Masters Pool, rollback copy. The application serves from the
+  # phillymasters guest. This copy stays declared but disabled, and its database
+  # is whatever it held when it stopped. To roll back: stop the guest, copy its
+  # database over this one, enable this, and point the vhost upstream back to
+  # http://127.0.0.1:3440.
   extra-services.philly-masters = {
-    enable = true;
+    enable = false;
     bindAddress = "127.0.0.1";
     port = 3440;
     publicOrigin = "https://phillymasters.montycasa.com";
@@ -219,17 +221,16 @@
         upstream = "http://bitcoin:8080";
       };
 
-      # The Philly Masters Pool demo. The page is public; the application's own
-      # /admin and /me routes sit behind its login, and Caddy adds nothing in
-      # front of it. This is the standings page and nothing else yet: no live
-      # tournament feed, no entry form, no payments. The application listens on loopback here, so this vhost is
-      # the only route in from the network and the X-Forwarded-For header it
-      # keys rate limits on arrives from Caddy. A process running on this host
-      # could still reach the port directly; that is the host's own trust
-      # boundary, not a network one.
+      # The Philly Masters Pool. The application runs on its own LAN guest; this
+      # vhost is the only route in from the internet. The guest accepts port 3440
+      # only on tailscale0 and only from this host's tailnet IPv4 address, and it
+      # drops 3440 over IPv6 and on its LAN interface. So apart from processes on
+      # the guest itself, only Caddy, or another process on this host, can reach
+      # the port and set the X-Forwarded-For header the application keys rate
+      # limits on. The page is public; /admin and /me sit behind its login.
       "phillymasters.montycasa.com" = {
         protocol = "http";
-        upstream = "http://127.0.0.1:3440";
+        upstream = "http://phillymasters:3440";
       };
     };
 
