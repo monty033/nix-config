@@ -18,6 +18,7 @@ Personal NixOS homelab configuration managing 40 flake configurations across Pro
 - `hosts/`
   - [`nxc/`](hosts/nxc) — Proxmox LXC containers (Jellyfin, Nextcloud, Forgejo, Paperless-NGX, Ollama, etc.); new containers are provisioned with [nxc-scripts](https://github.com/monty033/nxc-scripts)
     - `nxc/common/` — shared modules for LXC containers
+  - [`phillymasters/`](hosts/phillymasters) — the Philly Masters pool: its Incus container (`phillymasters`), the two machines it moves between (`pm-vm-home`, `pm-vm-cloud`), and the pool setup they share (`common`)
   - [`nixbooks/`](hosts/nixbooks) — laptop configurations (ali-book, emma-book, cora-book)
   - individual servers such as [bifrost](hosts/bifrost), [tesseract](hosts/tesseract), and [yondu](hosts/yondu)
   - [`rescue/`](hosts/rescue), [`dev/`](hosts/dev) — installation image and development configurations
