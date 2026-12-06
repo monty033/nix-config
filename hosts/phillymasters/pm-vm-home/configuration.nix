@@ -18,12 +18,22 @@
   boot.loader.grub.efiSupport = false;
   boot.loader.grub.devices = [ "/dev/sda" ];
 
-  # Addressing is DHCP: no address is pinned here, and none should be. The host's
-  # stable name is its tailnet identity, which extra-services.tailscale below gives
-  # it on the first switch; the LAN address is only how it is reached until then.
-  # Nothing depends on a particular lease, and no tailnet address is written down
-  # anywhere in this folder: Tailscale assigns it.
-  networking.useDHCP = true;
+  # Addressing is static: 192.168.86.136 on the home LAN. The first-boot image left
+  # the machine there and it is the address the switch is run against, so a DHCP
+  # lease that moved would lose the machine mid-rebuild. ens18 is the virtio
+  # interface's slot-based name on this Proxmox VM.
+  #
+  # The tailnet address is not written down anywhere: extra-services.tailscale
+  # below gives the host its stable name and Tailscale assigns that address.
+  networking.useDHCP = false;
+  networking.interfaces.ens18.ipv4.addresses = [
+    {
+      address = "192.168.86.136";
+      prefixLength = 24;
+    }
+  ];
+  networking.defaultGateway = "192.168.86.1";
+  # Nameservers come from extra-services.tailscale: MagicDNS first, then 1.1.1.1.
 
   # Deny by default, and part of this first switch rather than later polish. The
   # openings are only what the machine needs: SSH (22, opened by services.openssh)
