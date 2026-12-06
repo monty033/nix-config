@@ -64,6 +64,31 @@ stopped duplicate.
    (`nixos-rebuild switch --flake .#phillymasters-incus --target-host root@<tailnet address>`).
 7. Once it has run a few days, delete the Proxmox guest.
 
+## Installing the cloud host
+
+The Linode is deleted between games and created again before the next one, so installing it is a
+repeated step, not a one-off. `scripts/phillymasters/install-cloud-host.sh` does everything from
+the provider's fresh image to a host that answers to `ssh root@pm-vm-cloud` with Incus running:
+
+```
+scripts/phillymasters/install-cloud-host.sh \
+  --target root@<public-ip> \
+  --age-key-from root@<host-with-the-sops-key> \
+  --confirm root@<public-ip> \
+  [--flake .#pm-vm-cloud] [--preflight-only]
+```
+
+It checks the target first and changes nothing (the image is not NixOS, `sda` is a whole-disk
+ext4 with no partition table, `sdb` is there for swap, BIOS, enough memory, no `pm-vm-cloud` node
+online on the tailnet, the age-key host has its key, the flake builds), then runs
+`nixos-anywhere`, copies `/etc/sops/age/keys.txt` from the other host straight across, activates
+the generation, brings the tailnet up and verifies disks, Tailscale, Incus, the 8443 firewall rule
+and key-only SSH. `--preflight-only` stops after the read-only part.
+
+It does not create or delete the Linode: do that in the provider's panel, from the **Debian 12**
+image, with hermes's SSH key on it. It also does not create or move the pool container; that is
+the next step in "Moving between hosts" below.
+
 ## Moving between hosts
 
 Planned, never automatic: before a game's entries open, and after it ends.
