@@ -195,7 +195,10 @@
     enable = true;
     bindAddress = "0.0.0.0";
     port = 3440;
-    publicOrigin = "https://phillymasters.montycasa.com";
+    # The name people are given: the public address, the one the vhost serves
+    # and the one links in mail point at. It has to agree with the vhost on
+    # bifrost, which serves this name and redirects the other two to it.
+    publicOrigin = "https://phillymasters.win";
     adminEmails = [ "patrick@montycasa.com" "andrew-placeholder@example.com" ];
     # Real mail from the day this host exists, rather than the demo outbox: the
     # LXC is where sign-in links have to be deliverable, so the switch and the

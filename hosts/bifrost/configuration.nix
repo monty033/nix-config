@@ -62,7 +62,7 @@
     enable = false;
     bindAddress = "127.0.0.1";
     port = 3440;
-    publicOrigin = "https://phillymasters.montycasa.com";
+    publicOrigin = "https://phillymasters.win";
     # Patrick's own address, and a placeholder until Andrew's is known. The
     # placeholder cannot receive mail and is not a working administrator; it is
     # only here because the application refuses to start without exactly two.
@@ -228,35 +228,32 @@
       # the guest itself, only Caddy, or another process on this host, can reach
       # the port and set the X-Forwarded-For header the application keys rate
       # limits on. The page is public; /admin and /me sit behind its login.
-      "phillymasters.montycasa.com" = {
+      #
+      # The public name. The guest serves the application and its publicOrigin
+      # is this same name, so links in mail and the pages people land on agree.
+      "phillymasters.win" = {
         protocol = "http";
         upstream = "http://phillymasters:3440";
       };
 
-      # Alias for the site above. The application accepts form posts and builds
-      # sign-in links only for its single public origin, and its cookies are
-      # host-only, so it cannot serve two names at once. Until the owner picks
-      # the canonical name, this redirects with 302 so the choice stays
-      # reversible, rather than teaching browsers a permanent move that would
-      # have to be unlearned. To make .win canonical instead: set publicOrigin
-      # at the top of this file to https://phillymasters.win, drop the redirect
-      # from the phillymasters.win block so it serves the application, point
-      # www.phillymasters.win at https://phillymasters.win{uri}, and make the
-      # phillymasters.montycasa.com block redirect to
-      # https://phillymasters.win{uri}. The upstreams below are never reached
-      # while a redirect is in place; the renderer requires the field.
-      "phillymasters.win" = {
-        protocol = "http";
-        upstream = "http://phillymasters:3440";
-        extraRoutes = ''
-          redir https://phillymasters.montycasa.com{uri} 302
-        '';
-      };
+      # The application accepts form posts and builds links for a single origin
+      # and its cookies are host-only, so www.phillymasters.win and
+      # phillymasters.montycasa.com redirect to https://phillymasters.win rather
+      # than serving a second copy. 302 rather than a permanent code so this
+      # stays reversible; the upstream is never reached while the redirect is in
+      # place, and the renderer requires the field.
       "www.phillymasters.win" = {
         protocol = "http";
         upstream = "http://phillymasters:3440";
         extraRoutes = ''
-          redir https://phillymasters.montycasa.com{uri} 302
+          redir https://phillymasters.win{uri} 302
+        '';
+      };
+      "phillymasters.montycasa.com" = {
+        protocol = "http";
+        upstream = "http://phillymasters:3440";
+        extraRoutes = ''
+          redir https://phillymasters.win{uri} 302
         '';
       };
     };
