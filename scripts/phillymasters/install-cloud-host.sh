@@ -397,12 +397,11 @@ esac
 
 # A tailnet name is handed out once. While any record called pm-vm-cloud exists, the new
 # machine joins as pm-vm-cloud-1, and the trust phase below — which adds the control host's
-# remote by name — then points at a name this machine does not answer to. An ephemeral node
-# that is logged out goes at once (measured: under a second), but one whose Linode was
-# deleted without `tailscale logout` lingers: Tailscale removes it only after a delay, and a
-# record left by an older non-ephemeral install can stay for good. So every record is a
-# refusal, online or offline, and pm-vm-cloud-N counts because it is the same collision one
-# install later.
+# remote by name — then points at a name this machine does not answer to. pm-vm-cloud is
+# ephemeral, so Tailscale drops its record a while after the machine goes (observed 2026-12-06:
+# 18-35 minutes), and a record left by an older non-ephemeral install can stay for good. So
+# every record is a refusal, online or offline, and pm-vm-cloud-N counts because it is the
+# same collision one install later.
 ts_status=$(tailscale status 2>/dev/null) || ts_status=""
 if [ -z "$ts_status" ]; then
   bad "cannot read tailscale status on hermes; refusing to risk a duplicate pm-vm-cloud without checking"
@@ -415,7 +414,7 @@ else
   if [ -z "$ts_nodes" ]; then
     ok "no pm-vm-cloud record on the tailnet; the name is free"
   else
-    bad "an old pm-vm-cloud node still holds the name ($ts_nodes); Tailscale would give this one pm-vm-cloud-1. Remove it in the Tailscale admin console (Machines), or, if its machine still exists, run 'tailscale logout' on it before deleting it. Nothing was changed"
+    bad "an old pm-vm-cloud node still holds the name ($ts_nodes); Tailscale would give this one pm-vm-cloud-1. Remove it in the Tailscale admin console (Machines); an ephemeral record also goes on its own, about half an hour after its machine is gone. Nothing was changed"
   fi
 fi
 
@@ -625,9 +624,9 @@ R
   )
   got_name=${got_name%.}
   if [ -n "$got_name" ]; then
-    die "the machine is installed and switched, but the name pm-vm-cloud did not come up within 3 minutes: the tailnet calls this node '${got_name%%.*}'. An old pm-vm-cloud record still holds the name; log that machine out ('tailscale logout' on it) and remove it in the Tailscale admin console. A re-run needs a fresh provider image, because preflight refuses a target that already runs NixOS. Log this node out ('tailscale logout' on it) before deleting the Linode, so its record goes with it"
+    die "the machine is installed and switched, but the name pm-vm-cloud did not come up within 3 minutes: the tailnet calls this node '${got_name%%.*}'. An old pm-vm-cloud record still holds the name; remove it in the Tailscale admin console (Machines). A re-run needs a fresh provider image, because preflight refuses a target that already runs NixOS. To retire this machine instead, delete the Linode and let its ephemeral record go by itself (about half an hour)"
   else
-    die "the machine is installed and switched, but it has no tailnet name after 3 minutes. Check: systemctl status tailscaled-autoconnect on the target. A re-run needs a fresh provider image, because preflight refuses a target that already runs NixOS. Log this node out ('tailscale logout' on it) before deleting the Linode"
+    die "the machine is installed and switched, but it has no tailnet name after 3 minutes. Check: systemctl status tailscaled-autoconnect on the target. A re-run needs a fresh provider image, because preflight refuses a target that already runs NixOS. To retire this machine instead, delete the Linode and let its ephemeral record go by itself (about half an hour)"
   fi
 fi
 ok "tailnet address $TT_IP; hermes reaches it as pm-vm-cloud"

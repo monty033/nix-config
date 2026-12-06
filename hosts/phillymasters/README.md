@@ -98,7 +98,8 @@ behind.
 The tailnet check is a refusal, not a warning: a tailnet name is handed out once, so while any
 record called `pm-vm-cloud` exists the new machine joins as `pm-vm-cloud-1` and the remote
 below, which is added by name, points at a name it does not answer to. Retire the old machine
-with `retire-cloud-host.sh` (below) before installing.
+with `retire-cloud-host.sh` (below) before installing, and allow Tailscale its half hour or so
+afterwards to drop an ephemeral record.
 
 The trust step is why a reinstall needs this script and not only the provider's panel: a new
 machine has a new Incus certificate and a new tailnet address, and the remote `pm-vm-home` already
@@ -192,21 +193,22 @@ scripts/phillymasters/retire-cloud-host.sh \
   --target root@pm-vm-cloud --confirm pm-vm-cloud [--control pm-vm-home] [--preflight-only]
 ```
 
-Deleting the Linode first is what leaves the tailnet record behind, and the record is what matters:
-a tailnet name is handed out once, so while a record called `pm-vm-cloud` exists the next install
-joins as `pm-vm-cloud-1`, and `install-cloud-host.sh` then refuses to install at all (its remote is
-added by name). The script refuses while any Incus instance is on the machine — the pool, or
-anything else, has to be moved off first — then removes `pm-vm-home`'s Incus remote for
-`pm-vm-cloud`, runs `tailscale logout` on the machine, and polls until the tailnet has no
-`pm-vm-cloud*` record left, for up to two minutes.
+The script refuses while any Incus instance is on the machine — the pool, or anything else, has to
+be moved off first — then removes `pm-vm-home`'s Incus remote for `pm-vm-cloud`, and says the
+Linode can be deleted. That remote points at an address that is about to disappear, and the pool's
+commands would hang on it.
 
-A logged-out ephemeral node goes at once (measured: under a second). A record that still lingers
-after the wait was not logged out before its machine went, or came from an install that was not
-ephemeral; the script says so, and that record has to be removed in the Tailscale admin console
-(Machines). The Linode can be deleted either way — the record lives on the tailnet, not the machine.
+There is no logout step, and it is not an omission. `pm-vm-cloud` is an ephemeral tailnet node, so
+Tailscale removes its record by itself once the machine is gone, typically about half an hour
+later. Until it does, the name is still taken: a tailnet name is handed out once, so a record
+called `pm-vm-cloud` makes the next install join as `pm-vm-cloud-1`, and `install-cloud-host.sh`
+refuses to install at all (its remote is added by name). That refusal is the guard, not this
+script: a reinstall inside the window waits for the record to go, or removes it in the Tailscale
+admin console (Machines). The record lives on the tailnet, not on the Linode, so the Linode can be
+deleted straight after step 2.
 
-`--preflight-only` runs the read-only checks and changes nothing. The script exits 0 when the name
-is free again, 1 when something failed or the record still lingers, 2 on a usage error.
+`--preflight-only` runs the read-only checks and changes nothing. The script exits 0 when the
+machine is retired, 1 when something failed, 2 on a usage error.
 
 ## Rehearsal, before the pool ever moves
 

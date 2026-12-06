@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Retire the pm-vm-cloud Incus host: take away the trust it was given, log it out of the
-# tailnet, and say when the Linode is safe to delete.
+# Retire the pm-vm-cloud Incus host: take away the trust it was given, and say when the
+# Linode is safe to delete.
 #
-# pm-vm-cloud is an ephemeral node (hosts/phillymasters/README.md): its tailnet identity is
-# meant to die with the machine. Two things outside the machine keep it alive instead. The
-# control host has an Incus remote named pm-vm-cloud, and the tailnet has a record with that
-# name. A record that is not logged out before the Linode goes outlives it, keeps the name,
-# and makes the next install join as pm-vm-cloud-1 — which breaks the trust, because the
-# remote is added by name. This script does the two clean-up steps in the order that matters,
-# then checks that the name is actually free again.
+# pm-vm-cloud is an ephemeral node (hosts/phillymasters/README.md): its tailnet identity dies
+# with the machine, and Tailscale removes the record on its own. What does not die with it is
+# the Incus remote named pm-vm-cloud on the control host: it points at an address that is
+# about to disappear, and the pool's commands would hang on it. This script takes that away,
+# in the order that matters, and then says the machine can go.
 #
 # Usage:
 #   scripts/phillymasters/retire-cloud-host.sh \
@@ -17,8 +15,8 @@
 #
 #   --target root@<host>   the machine being retired, reached as root over ssh: its tailnet
 #                          name, or an address if the name no longer resolves. It must call
-#                          itself pm-vm-cloud; logging out the wrong machine would take the
-#                          pool's host off the tailnet
+#                          itself pm-vm-cloud; the trust removed is that name's, so retiring
+#                          anything else would leave the pool without its remote
 #   --confirm pm-vm-cloud  the word that agrees to retire it. Nothing is changed unless it
 #                          matches exactly
 #   --control pm-vm-home   the host that holds the pool's Incus remote, the same host
@@ -29,22 +27,23 @@
 #   1. preflight — read-only: the target answers ssh and is called pm-vm-cloud, Incus there
 #      has no instance on it (the pool or anything else has to be moved off first, with
 #      move-pool.sh), and the control host answers ssh. Whether there is a remote to remove
-#      and a tailnet session to end is reported and not treated as a failure: both may
-#      already be gone.
+#      is reported and not treated as a failure: it may already be gone.
 #   2. trust     — remove the pm-vm-cloud Incus remote on the control host
-#   3. logout    — `tailscale logout` on the target
-#   4. wait      — poll hermes's tailnet until no pm-vm-cloud* record is left, up to 2 minutes
 #
-# The order is the README's: move the pool home, retire the cloud host, delete the Linode.
-# Deleting the Linode first is what leaves the record behind.
+# Then it says the Linode can be deleted. There is no logout step, and it is not an
+# omission. pm-vm-cloud is ephemeral, so Tailscale drops its record by itself once the
+# machine is gone, typically within about half an hour. Logging it out from here was tried
+# and dropped: the only session that reaches the machine crosses the tailnet, and
+# `tailscale logout` tears down tailscale0 underneath it, so no FIN ever arrives and ssh
+# waits for TCP keepalive -- about two hours; in the first real run the operator killed it
+# after 384 s, and whether the logout had reached the control server could not be told.
 #
 # What it does not do: delete the Linode, or remove a record from the Tailscale admin console.
-# Tailscale drops a logged-out ephemeral node at once (measured: under a second). A record
-# that is still there after two minutes was not logged out before its machine went, or is not
-# ephemeral, and has to be removed by hand at https://login.tailscale.com/admin/machines.
+# Until Tailscale drops the record, install-cloud-host.sh refuses to install: its preflight
+# will not take a tailnet name that is still taken. A reinstall inside that window waits for
+# the record to go, or removes it by hand at https://login.tailscale.com/admin/machines.
 #
-# Exit status: 0 retired and no pm-vm-cloud record left; 1 failed, or the record still
-# lingers (the rest is done); 2 usage.
+# Exit status: 0 retired; 1 failed; 2 usage.
 set -euo pipefail
 
 # A scheduler's PATH is not a user's PATH; hermes carries ssh and coreutils in the system
@@ -52,14 +51,11 @@ set -euo pipefail
 PATH="/run/current-system/sw/bin:${PATH:-}"
 export PATH
 
-# Overridable only so a test can stand in for ssh and for the tailnet.
+# Overridable only so a test can stand in for ssh.
 SSH=${SSH:-ssh}
-TAILSCALE=${TAILSCALE:-tailscale}
 
-# The name that may be retired, and the longest the tailnet gets to drop the record.
-# The wait is overridable only so a test can shorten it.
+# The name that may be retired.
 EXPECT_CONFIRM=pm-vm-cloud
-WAIT_TIMEOUT=${WAIT_TIMEOUT:-120}
 
 TARGET=""
 CONFIRM=""
@@ -131,7 +127,12 @@ if [ "$DEST_ADDR" = "$CONTROL" ]; then
   exit 1
 fi
 
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+# Every ssh to the target is bounded twice: ConnectTimeout bounds a connect that never
+# answers, and ServerAliveInterval/CountMax bound a session that is already up but can no
+# longer hear the far end. The target is reached over the tailnet, where a session has gone
+# silent before; without the keepalives ssh sits in poll() until TCP keepalive, about two
+# hours. The control host is on the home LAN and gets the same options; they cost nothing.
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 
 # Remote commands go over stdin and run under bash: root's login shell on the pool hosts is
 # fish, and these are scripts, not single commands.
@@ -207,17 +208,17 @@ else
   warn "$CONTROL has no Incus remote named $EXPECT_CONFIRM; there is nothing to remove"
 fi
 
-# A tailnet address means the node is still logged in. Without one the logout step below is a
-# no-op, which is reported rather than treated as a failure.
+# A tailnet address is reported, not checked: the machine is retired whether or not it is
+# still logged in, and Tailscale drops the record on its own once it is gone.
 target_ip=$(remote <<'R' || true
 tailscale ip -4 2>/dev/null | head -n 1
 R
 )
 target_ip=$(printf '%s' "$target_ip" | tr -d '[:space:]')
 if [ -n "$target_ip" ]; then
-  ok "$TARGET is logged in to the tailnet at $target_ip"
+  ok "$TARGET is logged in to the tailnet at $target_ip; Tailscale will drop the record after the machine goes"
 else
-  warn "$TARGET has no tailnet address; it is already logged out and the logout step will do nothing"
+  warn "$TARGET has no tailnet address; it is not logged in, and there is no record to wait for"
 fi
 
 phase_end
@@ -252,64 +253,18 @@ note_time "remove remote" "$(ms_since "$t_ns")"
 phase_end
 
 # ---------------------------------------------------------------------------------------
-# Phase 3: logout. This is the step that makes the record go at once; skipping it is what
-# leaves the name taken after the Linode is deleted.
+# Done. There is no logout step: pm-vm-cloud is ephemeral, so Tailscale removes its record by
+# itself once the machine is gone, typically within about half an hour.
 # ---------------------------------------------------------------------------------------
-
-phase_begin "Logging $TARGET out of the tailnet"
-t_ns=$(now_ns)
-if ! remote <<'R'
-tailscale logout
-R
-then
-  die "$TARGET did not accept 'tailscale logout'. Its remote is gone from $CONTROL, but the machine is still on the tailnet: run 'tailscale logout' on it, and if that fails remove the machine in the admin console"
-fi
-ok "$TARGET is logged out"
-note_time "logout" "$(ms_since "$t_ns")"
-phase_end
-
-# ---------------------------------------------------------------------------------------
-# Phase 4: the tailnet record. A logged-out ephemeral node goes at once, so this normally
-# returns on the first poll; the wait is only for a record that is not ephemeral or a logout
-# that did not reach the coordination server.
-# ---------------------------------------------------------------------------------------
-
-phase_begin "Waiting for the tailnet record to go"
-if ! ts_status=$("$TAILSCALE" status 2>/dev/null); then
-  die "$TARGET is logged out and $CONTROL has no remote for it, but tailscale status cannot be read on hermes, so the name could not be checked. Look for it in the admin console"
-fi
-
-deadline=$((SECONDS + WAIT_TIMEOUT))
-t_ns=$(now_ns)
-left=""
-while :; do
-  left=$(printf '%s\n' "$ts_status" | grep -E "^[^[:space:]]+[[:space:]]+pm-vm-cloud(-[0-9]+)?[[:space:]]" || true)
-  if [ -z "$left" ]; then break; fi
-  if [ "$SECONDS" -ge "$deadline" ]; then break; fi
-  sleep 2
-  ts_status=$("$TAILSCALE" status 2>/dev/null) || true
-done
-note_time "wait for record" "$(ms_since "$t_ns")"
-phase_end
 
 say "Done"
-if [ -z "$left" ]; then
-  printf 'pm-vm-cloud is retired: %s has no Incus remote for it, and the tailnet has no record of it.\n' "$CONTROL"
-  printf 'safe to delete the Linode now (%s).\n\n' "$DEST_ADDR"
-  printf '%s\n' "${TIMINGS[@]}"
-  printf '%-22s %6d ms\n' "total" "$(ms_since "$SCRIPT_START_NS")"
-  exit 0
-fi
-
-echo "retire-cloud-host: the machine is logged out and $CONTROL has no remote for it," >&2
-echo "                  but the tailnet still lists:" >&2
-printf '%s\n' "$left" | sed 's/^/  /' >&2
-echo "                  A logged-out ephemeral node goes at once. A record that lingers was" >&2
-echo "                  not logged out before its machine went, or is not ephemeral." >&2
-echo "                  The Linode is safe to delete; the record is what would stop the next" >&2
-echo "                  install from taking the name, so remove it in the Tailscale admin" >&2
-echo "                  console (Machines): https://login.tailscale.com/admin/machines" >&2
-printf '\n' >&2
-printf '%s\n' "${TIMINGS[@]}" >&2
-printf '%-22s %6d ms\n' "total" "$(ms_since "$SCRIPT_START_NS")" >&2
-exit 1
+printf 'pm-vm-cloud is retired: %s no longer has an Incus remote for it.\n' "$CONTROL"
+printf 'safe to delete the Linode now (%s).\n\n' "$DEST_ADDR"
+printf 'Tailscale removes the ephemeral pm-vm-cloud record on its own, typically within\n'
+printf 'about half an hour of the machine going. Until it does, install-cloud-host.sh\n'
+printf 'refuses to install, because its preflight will not take a tailnet name that is\n'
+printf 'still taken: wait for the record to go, or remove it in the Tailscale admin\n'
+printf 'console (Machines): https://login.tailscale.com/admin/machines\n\n'
+printf '%s\n' "${TIMINGS[@]}"
+printf '%-22s %6d ms\n' "total" "$(ms_since "$SCRIPT_START_NS")"
+exit 0
