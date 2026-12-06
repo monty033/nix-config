@@ -232,6 +232,33 @@
         protocol = "http";
         upstream = "http://phillymasters:3440";
       };
+
+      # Alias for the site above. The application accepts form posts and builds
+      # sign-in links only for its single public origin, and its cookies are
+      # host-only, so it cannot serve two names at once. Until the owner picks
+      # the canonical name, this redirects with 302 so the choice stays
+      # reversible, rather than teaching browsers a permanent move that would
+      # have to be unlearned. To make .win canonical instead: set publicOrigin
+      # at the top of this file to https://phillymasters.win, drop the redirect
+      # from the phillymasters.win block so it serves the application, point
+      # www.phillymasters.win at https://phillymasters.win{uri}, and make the
+      # phillymasters.montycasa.com block redirect to
+      # https://phillymasters.win{uri}. The upstreams below are never reached
+      # while a redirect is in place; the renderer requires the field.
+      "phillymasters.win" = {
+        protocol = "http";
+        upstream = "http://phillymasters:3440";
+        extraRoutes = ''
+          redir https://phillymasters.montycasa.com{uri} 302
+        '';
+      };
+      "www.phillymasters.win" = {
+        protocol = "http";
+        upstream = "http://phillymasters:3440";
+        extraRoutes = ''
+          redir https://phillymasters.montycasa.com{uri} 302
+        '';
+      };
     };
 
     layer4SniServices = {
