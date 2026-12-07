@@ -285,7 +285,7 @@ if [ "$API_OK" = 1 ]; then
   elif ! json '.data[] | select(.id == "'"$TYPE"'") | .id' | grep -qx "$TYPE"; then
     bad "the Linode API has no type '$TYPE'; nothing was created"
   else
-    TYPE_SUMMARY=$(json '.data[] | select(.id == "'"$TYPE"'") | "\(.vcpus) vCPU, \(.memory / 1024 | floor) GiB RAM, \(.disk) GiB disk"' 2>/dev/null | head -n 1)
+    TYPE_SUMMARY=$(json '.data[] | select(.id == "'"$TYPE"'") | "\(.vcpus) vCPU, \(.memory / 1024 | floor) GiB RAM, \(.disk / 1024 | floor) GiB disk"' 2>/dev/null | head -n 1)
     TYPE_MONTHLY=$(json '.data[] | select(.id == "'"$TYPE"'") | .price.monthly' 2>/dev/null | head -n 1)
     TYPE_HOURLY=$(json '.data[] | select(.id == "'"$TYPE"'") | .price.hourly' 2>/dev/null | head -n 1)
     case "$TYPE_MONTHLY$TYPE_HOURLY" in
