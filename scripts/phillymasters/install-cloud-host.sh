@@ -4,9 +4,10 @@
 # pm-vm-cloud is the cloud half of the Philly Masters pool: a rented machine that runs the
 # pool's container during a game, then is deleted again (hosts/phillymasters/README.md). It
 # is not updated in place — every game week starts from the provider's Debian 12 image, and
-# this script turns that image into the declared NixOS host. Creating and deleting the Linode
-# is still manual. This covers everything from a fresh Debian image to a host that answers
-# to `ssh root@pm-vm-cloud` and runs the Incus setup in modules/incus-host.nix.
+# this script turns that image into the declared NixOS host. The machine above it is
+# create-cloud-host.sh's and delete-cloud-host.sh's: this covers everything from a fresh
+# Debian image to a host that answers to `ssh root@pm-vm-cloud` and runs the Incus setup in
+# modules/incus-host.nix.
 #
 # Usage:
 #   scripts/phillymasters/install-cloud-host.sh \
@@ -39,9 +40,10 @@
 #   6. trust     — replace --control's Incus remote for this machine, adding it by name
 #   7. verify    — check the result; exit non-zero if anything does not match
 #
-# What it does not do: create or delete the Linode, create or move the pool container, run
-# move-pool.sh, or touch the pool's database. The Linode must already exist, made from the
-# Debian 12 image with hermes's SSH key on it.
+# What it does not do: create or delete the Linode (create-cloud-host.sh and
+# delete-cloud-host.sh do), create or move the pool container, run move-pool.sh, or touch the
+# pool's database. The Linode must already exist, made from the Debian 12 image with hermes's
+# SSH key on it.
 set -euo pipefail
 
 # Anything run from a scheduler or over SSH has a PATH that is not a user's PATH. The

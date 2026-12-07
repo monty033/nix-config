@@ -67,8 +67,37 @@ stopped duplicate.
 ## Installing the cloud host
 
 The Linode is deleted between games and created again before the next one, so installing it is a
-repeated step, not a one-off. `scripts/phillymasters/install-cloud-host.sh` does everything from
-the provider's fresh image to a host that answers to `ssh root@pm-vm-cloud` with Incus running:
+repeated step, not a one-off. Two scripts do it, and the first one can call the second:
+`create-cloud-host.sh` rents the machine through the Linode API, and `install-cloud-host.sh`
+turns the provider's Debian 12 image into the declared NixOS host.
+
+```
+scripts/phillymasters/create-cloud-host.sh --confirm create-pm-vm-cloud \
+  [--region us-east] [--type g6-standard-1] [--token-file /run/secrets/linode-api-token] \
+  [--preflight-only] \
+  --then-install --age-key-from root@<host-with-the-sops-key>
+```
+
+`create-cloud-host.sh` checks first and changes nothing: the API token is readable and accepted,
+no Linode is labelled `pm-vm-cloud`, no `pm-vm-cloud` record is on the tailnet, hermes has a
+public key, and the region (`us-east`, Newark) and type (`g6-standard-1`, 2 GB: 1 vCPU, 2 GiB,
+50 GiB) exist — with the price said out loud. Then it creates one instance: that region and type,
+the Debian 12 image, hermes's key as root's `authorized_keys`, booted, tagged `philly-masters`,
+and **no Cloud Firewall**. The root password it sends is generated from `/dev/urandom` for that
+one request and never printed; NixOS replaces it during the install anyway. It then polls until
+the instance is `running` and until port 22 answers, and prints the id, the address and the exact
+install command. With `--then-install` it runs that command itself. `--preflight-only` stops before
+anything is rented.
+
+The token is a Linode Personal Access Token scoped to **Linodes: Read/Write only**, with an
+expiry, and it lives in sops on hermes as `linode-api-token`, which sops decrypts to
+`/run/secrets/linode-api-token` (root or the hermes account only). The scripts read it from there,
+or from `--token-file`, and it never reaches a command line, a log or a file they write. If
+anything fails after the machine exists they say so with its id and the delete command, because
+it bills by the hour from the moment it is created.
+
+`install-cloud-host.sh` does everything from that fresh image to a host that answers to
+`ssh root@pm-vm-cloud` with Incus running:
 
 ```
 scripts/phillymasters/install-cloud-host.sh \
@@ -113,10 +142,17 @@ does not resolve on the control host. `--control` names the host that gets the r
 `pm-vm-home`: the same host `move-pool.sh --control` means. The token is never printed and never
 written down.
 
-It does not create or delete the Linode: do that in the provider's panel, from the **Debian 12**
-image, with hermes's SSH key on it. It also does not create or move the pool container; that is
-the next step in "Moving between hosts" below. A machine that already runs NixOS is refused, so a
-run that stops part-way is finished by hand or started again from a fresh image.
+It does not create or delete the Linode — `create-cloud-host.sh` and `delete-cloud-host.sh` do —
+and it does not create or move the pool container; that is the next step in "Moving between
+hosts" below. A machine that already runs NixOS is refused, so a run that stops part-way is
+finished by hand or started again from a fresh image.
+
+**Fallback, by hand.** If the API is unavailable or the token is not to hand, create the Linode
+in the Linode Cloud Manager instead: a Linode 2 GB (`g6-standard-1`) in Newark (`us-east`), from
+the **Debian 12** image, with hermes's SSH key added, and no Cloud Firewall. Then run
+`install-cloud-host.sh` above with `--target root@<public-ip>` and the address from the panel.
+Everything from there is the same; only the `create-cloud-host.sh` preflight is skipped, so check
+that no `pm-vm-cloud` record is on the tailnet before starting.
 
 ## Moving between hosts
 
@@ -184,22 +220,44 @@ the nightly copies on hermes remain the safety net, not a stopped duplicate.
 
 ## Retiring the cloud host
 
-The cloud host is deleted after a game, not left stopped, so the end of a game week is three steps
-in this order:
+The cloud host is deleted after a game, not left stopped, so the end of a game week is three
+steps, in this order:
 
 1. move the pool home — `move-pool.sh --to home --confirm pm-vm-cloud-to-pm-vm-home`;
 2. retire the machine — `retire-cloud-host.sh --target root@pm-vm-cloud --confirm pm-vm-cloud`;
-3. delete the Linode in the provider's panel.
+3. delete the Linode — `delete-cloud-host.sh --confirm delete-pm-vm-cloud`.
+
+Step 2 removes `pm-vm-home`'s Incus remote for `pm-vm-cloud`, which points at an address that is
+about to disappear and which the pool's commands would hang on. It refuses while any Incus
+instance is on the machine — the pool, or anything else, has to be moved off first — and then says
+the Linode can be deleted:
 
 ```
 scripts/phillymasters/retire-cloud-host.sh \
   --target root@pm-vm-cloud --confirm pm-vm-cloud [--control pm-vm-home] [--preflight-only]
 ```
 
-The script refuses while any Incus instance is on the machine — the pool, or anything else, has to
-be moved off first — then removes `pm-vm-home`'s Incus remote for `pm-vm-cloud`, and says the
-Linode can be deleted. That remote points at an address that is about to disappear, and the pool's
-commands would hang on it.
+Step 3 deletes the machine through the Linode API, using the same token and token discipline as
+`create-cloud-host.sh`:
+
+```
+scripts/phillymasters/delete-cloud-host.sh \
+  --confirm delete-pm-vm-cloud [--token-file /run/secrets/linode-api-token] \
+  [--control pm-vm-home] [--preflight-only]
+```
+
+It finds the one Linode labelled `pm-vm-cloud` and refuses if there are none or more than one,
+because picking one is a guess. It refuses unless the machine has been retired: if it answers ssh,
+`incus list` there must be empty (an instance left on it would be deleted with the machine), and
+`pm-vm-home` must have no Incus remote named `pm-vm-cloud`. If the machine cannot be reached at
+all, that is a warning and not a refusal — a broken machine is often the reason to delete it — but
+it then cannot be shown to be empty, and the warning says so. It then deletes the instance and
+polls the API until a GET answers 404, which is the only answer that means it is gone and no
+longer billing.
+
+Finally it forgets what hermes keeps for that machine: the `known_hosts` entries for its address
+and for `pm-vm-cloud`, including the MagicDNS FQDN, so the next machine's key is not refused as a
+changed one. It also reports whether the tailnet still lists the record.
 
 There is no logout step, and it is not an omission. `pm-vm-cloud` is an ephemeral tailnet node, so
 Tailscale removes its record by itself once the machine is gone, at 18–35 minutes once and 57–79
@@ -211,8 +269,13 @@ record to go, or removes it in the Tailscale admin console (Machines), which is 
 if you need the name sooner. The record lives on the tailnet, not on the Linode, so the Linode can
 be deleted straight after step 2.
 
-`--preflight-only` runs the read-only checks and changes nothing. The script exits 0 when the
-machine is retired, 1 when something failed, 2 on a usage error.
+`--preflight-only` runs the read-only checks and changes nothing. Each script exits 0 when it did
+what it was asked, 1 when something failed, and 2 on a usage error.
+
+**Fallback, by hand.** If the API is unavailable, delete the Linode in the Linode Cloud Manager,
+then remove `pm-vm-cloud` from hermes's `known_hosts` yourself (`ssh-keygen -R <address>`,
+`ssh-keygen -R pm-vm-cloud`). Steps 1 and 2 are unchanged: `retire-cloud-host.sh` needs no API
+token, so it runs either way.
 
 ## The `moveprobe` tests
 
