@@ -98,8 +98,9 @@ behind.
 The tailnet check is a refusal, not a warning: a tailnet name is handed out once, so while any
 record called `pm-vm-cloud` exists the new machine joins as `pm-vm-cloud-1` and the remote
 below, which is added by name, points at a name it does not answer to. Retire the old machine
-with `retire-cloud-host.sh` (below) before installing, and allow Tailscale its half hour or so
-afterwards to drop an ephemeral record.
+with `retire-cloud-host.sh` (below) before installing, and allow Tailscale time afterwards to drop
+an ephemeral record: 18–35 minutes once, 57–79 minutes once, so an hour or more is possible. If you
+need the name sooner, remove the machine under **Machines** in the Tailscale admin console.
 
 The trust step is why a reinstall needs this script and not only the provider's panel: a new
 machine has a new Incus certificate and a new tailnet address, and the remote `pm-vm-home` already
@@ -201,13 +202,14 @@ Linode can be deleted. That remote points at an address that is about to disappe
 commands would hang on it.
 
 There is no logout step, and it is not an omission. `pm-vm-cloud` is an ephemeral tailnet node, so
-Tailscale removes its record by itself once the machine is gone, observed at 18–35 minutes later.
-Until it does, the name is still taken: a tailnet name is handed out once, so a record
-called `pm-vm-cloud` makes the next install join as `pm-vm-cloud-1`, and `install-cloud-host.sh`
-refuses to install at all (its remote is added by name). That refusal is the guard, not this
-script: a reinstall inside the window waits for the record to go, or removes it in the Tailscale
-admin console (Machines). The record lives on the tailnet, not on the Linode, so the Linode can be
-deleted straight after step 2.
+Tailscale removes its record by itself once the machine is gone, at 18–35 minutes once and 57–79
+minutes once, so it can take an hour or more. Until it does, the name is still taken: a tailnet
+name is handed out once, so a record called `pm-vm-cloud` makes the next install join as
+`pm-vm-cloud-1`, and `install-cloud-host.sh` refuses to install at all (its remote is added by
+name). That refusal is the guard, not this script: a reinstall inside the window waits for the
+record to go, or removes it in the Tailscale admin console (Machines), which is the dependable way
+if you need the name sooner. The record lives on the tailnet, not on the Linode, so the Linode can
+be deleted straight after step 2.
 
 `--preflight-only` runs the read-only checks and changes nothing. The script exits 0 when the
 machine is retired, 1 when something failed, 2 on a usage error.
@@ -345,9 +347,9 @@ About 11–12 s of each downtime is the container booting until SSH answers.
 Each of these is now the behaviour described under "Installing the cloud host" and "Retiring the
 cloud host":
 
-- an ephemeral Tailscale record lingers after its machine is deleted (observed at 18–35 minutes),
-  so the install preflight refuses while any `pm-vm-cloud` record exists, instead of joining as
-  `pm-vm-cloud-1`;
+- an ephemeral Tailscale record lingers after its machine is deleted (18–35 minutes once, 57–79
+  minutes once, so an hour or more is possible), so the install preflight refuses while any
+  `pm-vm-cloud` record exists, instead of joining as `pm-vm-cloud-1`;
 - the preflight ignores a stale host key for a rebuilt Linode at a known address, rather than
   treating the machine as down;
 - logging out over a tailnet SSH session hangs, because the logout cuts its own connection, so
