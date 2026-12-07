@@ -269,6 +269,13 @@ record to go, or removes it in the Tailscale admin console (Machines), which is 
 if you need the name sooner. The record lives on the tailnet, not on the Linode, so the Linode can
 be deleted straight after step 2.
 
+On a real node, 2026-12-06, for the first time: the trimmed script, no logout and no wait for the
+tailnet, ran against the cloud Linode (112819012). The preflight passed, it removed the
+`pm-vm-cloud` remote on `pm-vm-home` in 256 ms and finished in 1830 ms with exit 0, saying the
+Linode could be deleted. The log has no logout in it, as intended, and afterwards `pm-vm-home`'s
+remotes were `images` and `local` only. `delete-cloud-host.sh` then deleted the machine, and the
+first poll of the API answered 404.
+
 `--preflight-only` runs the read-only checks and changes nothing. Each script exits 0 when it did
 what it was asked, 1 when something failed, and 2 on a usage error.
 
@@ -426,4 +433,3 @@ cloud host":
   `moveprobe`; the pool adds the database being written during the pre-copy and Litestream
   catching up afterwards.
 - `--health-url` through bifrost, against a copy that serves HTTP.
-- The retire script, as trimmed (no logout), on a real node.
