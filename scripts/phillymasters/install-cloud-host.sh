@@ -157,16 +157,6 @@ PRIVKEY="$HOME/.ssh/id_ed25519"
 TARGET_PREFLIGHT_OPTS=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10
                        -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
 
-# accept-new, not yes: the first connection to a fresh Linode, to a reinstalled system and to
-# the tailnet name is to a key nobody has authenticated yet, so refusing an unknown key would
-# make the install impossible. What is *not* accepted is a changed key for a host hermes
-# already knows — and an install changes exactly those. forget_host_key below clears the
-# entries this script knows are replaced; a key that changes for any other reason still stops
-# the connection instead of being accepted.
-# Overridable so the removal can be tested against a copy instead of the real file.
-KNOWN_HOSTS=${KNOWN_HOSTS:-"$HOME/.ssh/known_hosts"}
-KNOWN_HOSTS_BACKED_UP=0
-
 # host_key_note <ssh-stderr> prints the sentence that goes after an ssh failure to the target
 # when ssh gave up on the host key. That failure is hermes's stale entry for the address and
 # says nothing about the machine: the address was rebuilt, or the old NixOS install has a new
@@ -181,76 +171,12 @@ host_key_note() {
   esac
 }
 
-# forget_host_key <name-or-address> [<dns-name>] removes the known_hosts entries for a host
-# whose key an install replaces. Members are compared exactly, never as substrings: forgetting
-# 198.51.100.4 must not forget 198.51.100.45, and forgetting pm-vm-cloud must not forget
-# pm-vm-cloudx. The optional second argument also removes field members of the form
-# <dns-name>.<something> — the MagicDNS FQDN, whose tailnet domain is not written down here.
-# A line whose comma-separated host list matches is removed whole; keeping the other members
-# would mean rewriting a key line into a different host list, which is more ways to be wrong.
-# Hashed entries (|1|...) are left alone: their hosts cannot be read, and the ssh-keygen path
-# below is what can still match those.
-forget_host_key() {
-  local host=$1 dns=${2:-} line field member drop tmp st
-  local -a members fqdn_members
-  [ -f "$KNOWN_HOSTS" ] || return 0
-  if [ "$KNOWN_HOSTS_BACKED_UP" = 0 ]; then
-    cp -p -- "$KNOWN_HOSTS" "${KNOWN_HOSTS}.bak-install-cloud-host" 2>/dev/null || true
-    KNOWN_HOSTS_BACKED_UP=1
-  fi
-
-  # ssh-keygen is the tool that knows every form of the file, but it is not guaranteed to be
-  # on this machine's PATH, so it is the fast path and not the only one.
-  if command -v ssh-keygen >/dev/null 2>&1; then
-    st=0
-    ssh-keygen -R "$host" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || st=$?
-    ssh-keygen -R "[$host]:22" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || st=$?
-    if [ -n "$dns" ]; then
-      # Collect first, then call ssh-keygen: it rewrites the file, and reading it in the same
-      # loop that writes it is how a half-rewritten known_hosts is read.
-      fqdn_members=()
-      while IFS= read -r line || [ -n "$line" ]; do
-        field=${line%%[[:space:]]*}
-        case "$field" in '#'*|'|'*) continue ;; esac
-        IFS=, read -ra members <<< "$field"
-        for member in "${members[@]}"; do
-          case "$member" in "$dns".*) fqdn_members+=("$member") ;; esac
-        done
-      done < "$KNOWN_HOSTS"
-      for member in "${fqdn_members[@]}"; do
-        ssh-keygen -R "$member" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || st=$?
-      done
-    fi
-    # It returns 0 whether it removed something or nothing matched. A non-zero status means it
-    # refused to touch the file at all — one malformed line anywhere is enough — so fall
-    # through to the parser below rather than leave the stale entry in place.
-    if [ "$st" = 0 ]; then return 0; fi
-  fi
-
-  # No ssh-keygen: rewrite the file, dropping whole lines whose host list matches.
-  tmp=$(mktemp "${KNOWN_HOSTS}.XXXXXX") || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
-    field=${line%%[[:space:]]*}
-    drop=0
-    case "$field" in
-      '#'*|'|'*) ;;
-      *)
-        IFS=, read -ra members <<< "$field"
-        for member in "${members[@]}"; do
-          if [ "$member" = "$host" ] || [ "$member" = "[$host]:22" ] ||
-             { [ -n "$dns" ] && [ "${member#"$dns".}" != "$member" ]; }; then
-            drop=1
-            break
-          fi
-        done
-        ;;
-    esac
-    if [ "$drop" = 0 ]; then printf '%s\n' "$line"; fi
-  done < "$KNOWN_HOSTS" > "$tmp"
-  # cat into the original file, not mv over it, so its mode and owner stay as they were.
-  cat "$tmp" > "$KNOWN_HOSTS"
-  rm -f "$tmp"
-}
+# forget_host_key lives beside this script because delete-cloud-host.sh removes the entries of
+# the machine it deletes, and one copy of that file rewriting is enough. It also defines
+# KNOWN_HOSTS, which -- preflight promises to change nothing -- this script never writes to
+# before phase 2.
+# shellcheck source=known-hosts.sh disable=SC1091
+. "$HERE/known-hosts.sh"
 
 # Remote commands go over stdin and run under bash. Root's login shell on the installed host
 # is fish (the same as on the pool host), and `stamp=$(date …)` is a syntax error in fish. A
