@@ -50,20 +50,35 @@ request_quote() {
 # in API_STATUS and the response in API_BODY. Returns non-zero when the request did not
 # complete at all, which is different from an HTTP error and is reported differently.
 api() {
-  local method=$1 path=$2 body=${3:-} filter=${4:-} cfg raw
-  cfg=$(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/json"\nheader = "Content-Type: application/json"\n' "$TOKEN")
+  local method=$1 path=$2 body=${3:-} filter=${4:-} raw
+  local -a config=()
+
+  # One array element per directive, and printf terminates every element with its own newline.
+  # That is the whole fix for the bug found on the first real API test: this used to build the
+  # config with command substitution, which strips the trailing newline, so a later directive
+  # was glued onto the line before it --
+  #   header = "Content-Type: application/json"header = "X-Filter: {\"label\":..."
+  # -- and curl reads the first quoted value on a line and ignores the rest. The X-Filter was
+  # therefore never sent, the instance list came back as the whole account (bifrost, the
+  # production Caddy front, was the only Linode), and delete-cloud-host.sh would have deleted
+  # bifrost. curl reports no error for a config line it has half-read, so nothing here may
+  # build a line by command substitution again.
+  #
+  # The body is written by the same printf: it is never an argument, so a password in it is not
+  # in the process list.
+  config+=("header = \"Authorization: Bearer $TOKEN\"")
+  config+=('header = "Accept: application/json"')
+  config+=('header = "Content-Type: application/json"')
   if [ -n "$filter" ]; then
-    cfg+=$(printf 'header = "X-Filter: %s"\n' "$(request_quote "$filter")")
+    config+=("header = \"X-Filter: $(request_quote "$filter")\"")
   fi
   if [ -n "$body" ]; then
-    # The body is written by printf inside the pipeline below: it is never an argument, so a
-    # password in it is not in the process list.
-    cfg+=$(printf 'data-binary = "%s"\n' "$(request_quote "$body")")
+    config+=("data-binary = \"$(request_quote "$body")\"")
   fi
 
   API_STATUS=""
   API_BODY=""
-  if ! raw=$(printf '%s' "$cfg" | "$CURL" -sS --max-time 30 -X "$method" -w '\n%{http_code}' -K - "$API_BASE$path"); then
+  if ! raw=$(printf '%s\n' "${config[@]}" | "$CURL" -sS --max-time 30 -X "$method" -w '\n%{http_code}' -K - "$API_BASE$path"); then
     return 1
   fi
   API_STATUS=${raw##*$'\n'}
@@ -79,3 +94,25 @@ api() {
 # json <expression> reads the current API_BODY. jq is in hermes's system profile; the
 # responses here are nested (instance records, price blocks) and text matching would guess.
 json() { printf '%s' "$API_BODY" | "$JQ" -r "$1"; }
+
+# label_mismatches <wanted> reads a list response and prints "<id> <label>" for every instance
+# whose label is not exactly <wanted>; empty output means every row matched. Callers use this
+# because the server's filter is a request, not a guarantee: a server that ignores X-Filter (or
+# a request that never carried it) answers with the whole account, and the rows that come back
+# are somebody else's machines -- bifrost in this account. Nothing that deletes may act on a
+# label it has not checked here.
+label_mismatches() {
+  # The $want is jq's argument, not a shell variable.
+  # shellcheck disable=SC2016
+  printf '%s' "$API_BODY" | "$JQ" -r --arg want "$1" \
+    '.data[] | select(.label != $want) | "\(.id) \(.label)"' 2>/dev/null
+}
+
+# json_has_tag <json> <tag> succeeds when that instance object carries <tag>. A label can be
+# set by anyone with access to the account; the tag is what create-cloud-host.sh sets on the
+# machine it rents, and delete-cloud-host.sh wants both before it deletes anything.
+json_has_tag() {
+  # The $tag is jq's argument, not a shell variable.
+  # shellcheck disable=SC2016
+  printf '%s' "$1" | "$JQ" -e --arg tag "$2" '((.tags // []) | index($tag)) != null' >/dev/null 2>&1
+}
