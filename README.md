@@ -59,16 +59,65 @@ by MagicDNS from the laptop.
 
 `opencode-server.service` declaratively loads OpenChamber Claude (`@openchamber/opencode-claude` 1.3.7) and Goal (`opencode-goal-plugin` 1.2.0) from pinned Nix packages via `OPENCODE_CONFIG_CONTENT`. The Goal package is also in Murdock's profile: OpenCode v2 advertises its remote TUI component, and the local matching package makes that component available without a runtime npm fetch. Claude's Agent SDK integration requires the Claude Code CLI on the Hermes service PATH; authentication remains the user's normal Claude CLI state. Review Goal's `verify-cmd` configuration before use: it runs a command to verify goal completion.
 
-Three agents are declared in the same config, on top of the untouched built-ins:
+Six agents are declared in the same config, on top of the untouched built-ins:
 `orchestrator` (Opus, primary) plans and verifies; `worker` (DeepSeek Flash,
-subagent) implements one bounded change; `scout` (Haiku, subagent) answers
-read-only questions. `default_agent` is `build`, the direct-working agent, so a
-session a person starts by hand is not handed orchestration rules they did not
-ask for; a client that names no agent gets it, which covers the laptop TUI, the
-web UI and raw API calls. Switch an individual session to `orchestrator` when the
-team should run it — a session that already has an agent keeps it. The tier
-dispatcher always passes an agent and only accepts `build` or `plan`, so the team
-cannot be started through it yet.
+subagent) implements one bounded change; and four read-only discovery agents come
+in primary/fallback pairs, chosen by the orchestrator from their descriptions —
+`scout-primary` (M3.1-Flash at low effort) and `research-primary` (M3.1-Flash at
+medium) with `scout-fallback` and `research-fallback` on Haiku (medium and high)
+for a second attempt. Scout answers "where": a file, a symbol, a config key, a
+documentation snippet, one or two hops and stop. Research answers "how": a behaviour
+traced across files, synthesised, with every file it came from. `default_agent` is
+`build`, the direct-working agent, so a session a person starts by hand is not
+handed orchestration rules they did not ask for; a client that names no agent gets
+it, which covers the laptop TUI, the web UI and raw API calls. Switch an individual
+session to `orchestrator` when the team should run it — a session that already has
+an agent keeps it. The tier dispatcher always passes an agent and only accepts
+`build` or `plan`, so the team cannot be started through it yet.
+
+There is no fallback mechanism in this schema, and the config does not pretend
+there is one: each agent has a single `model`, and a `-fallback` agent runs only
+if the orchestrator decides to call it. The trigger therefore lives in two places —
+each fallback's `description` names the primary it belongs to and says to use it
+only when that primary errored or returned nothing, and the orchestrator's prompt
+carries the rule — and only when the call errors or returns empty: an answer of
+"not there" is an answer, so the rule says not to retry it. The rule is scoped to
+the two primaries: a primary that fails costs one call to its matching fallback,
+and if that also fails the orchestrator stops and reports both failures rather
+than trying again. That is intended behaviour as written, not something exercised
+here. What was checked locally, against the rendered config before deployment,
+with two orchestrator sessions: a "where is X defined" question dispatched
+`scout-primary` and a "how does X get its value" question dispatched
+`research-primary`; each fallback was also run once directly at its own effort
+setting and answered, which is the only way to know the Haiku side accepts
+`medium` and `high` before a primary has failed. No error-to-fallback path was
+run, so the retry is untested and the sentence is what a reviewer should judge.
+
+Effort is per agent, in `variant`, and the four discovery agents state it; the
+orchestrator and worker run at their model's default. The variant is part of the
+agent's model rather than the session's, and it applies only while that agent's
+configured model is the one in use. The names are
+validated against the model's catalog rather than passed through: a bogus name
+fails the request with `Variant unavailable for <provider>/<model>: <name>`
+instead of silently running at the provider default. Low and high were measured on
+this build — M3.1-Flash spent 272 reasoning tokens at low and 1260 at high on one
+fixed prompt — but no M3.1-Flash agent here is configured at `high`, and neither
+Haiku 5.5 arm was measured: the roster's only `high` belongs to
+`research-fallback`, so its cost is unknown rather than backed by that
+measurement. `medium` was not measured separately on either model. A fallback
+sits one notch above its primary on purpose: it only
+fires after the cheap route already failed, so the retry gets more room, not less.
+One caveat against M3.1 as first choice, from this repo's own records: the
+gateway's delegation pilot measured 13 Haiku child sessions at a median of 14
+rounds against roughly 38 for M3.1's, under different effort settings and tasks —
+directional, not controlled, and about Hermes child sessions rather than OpenCode
+subagents. Nothing here claims M3.1 finishes a lookup in fewer rounds; what was
+checked is that the effort setting reaches the model and that the router picks
+the right agent. The retry rule is not in that list: it is the intended reading of
+the prompt and the descriptions, and no failing primary was ever driven through it.
+It does not cover a primary that hangs either: no timeout is
+configured, so a call that never returns holds the session, and the one-retry
+rule never gets a chance to run.
 
 A session also stores its own model, and selecting an agent does not change that
 model; the agent's `model` only decides the first request of a session that has
@@ -87,27 +136,37 @@ because `write`, `patch` and `apply_patch` each assert the `edit` action on
 their own execution path; it also has `execute = "deny"`, `webfetch = "deny"` and
 `websearch = "deny"`, `shell` denied with an allowlist of `git status *`,
 `git diff *`, `git log *` and `git show *`, and a `task` map that denies
-everything except `scout` and `worker`, so the delegation tool stays but its menu
-is those two and a call naming anything else is refused; the worker has
-`task = "deny"` and therefore no delegation tool at all, which means a worker does
-its own discovery instead of passing it on; the scout has `edit`, `shell`,
-`execute`, `task`, `question` and `websearch` denied, and `webfetch` scoped to one
-URL prefix — `http://192.168.86.137:8080/search*` allowed, every other URL denied
-— so it works through read, glob, grep, skill and one scoped fetch route: fetching
-SearXNG's JSON API, the same service the gateway already searches through. That
-instance is configured in this repo with `search.formats = [ "html" "json" ]`, so
-the endpoint answers JSON rather than depending on a default. `websearch` is
-denied because no provider this build ships can work headless here — a keyed
-provider with no key it can use set hung and never returned, and the review
-session that tried it had to be interrupted. Shell and execute are denied too,
-so this fetch is the scout's only way off the host. A redirect is matched
-against the same rules as the URL the agent passed, so an allowed prefix that
-302s to a denied host comes back denied. The scope limits where a delegated
-session can fetch, not what leaves the host: SearXNG forwards the query to
-upstream engines itself, and the local file `read` can reach is
-`/run/secrets/agent-env`, which holds API keys and tokens — so the scout is not
-containment of what it reads or repeats.
-The keyed
+everything except the four discovery agents and `worker`, so the delegation tool
+stays but its menu is those five and a call naming anything else is refused; the
+worker has `task = "deny"` and therefore no delegation tool at all, which means a
+worker does its own discovery instead of passing it on.
+
+The four discovery agents share one read-only posture — `edit`, `shell`,
+`execute`, `task`, `question` and `websearch` denied — and differ only in the
+fetch route. The scout pair has `webfetch` scoped to one URL prefix,
+`http://192.168.86.137:8080/search*` allowed and every other URL denied, so it
+works through read, glob, grep, skill and one scoped fetch: SearXNG's JSON API,
+the same service the gateway already searches through, configured in this repo
+with `search.formats = [ "html" "json" ]` so the endpoint answers JSON rather than
+depending on a default. The research pair has `webfetch = "deny"` outright: it
+traces local code and synthesis is the expensive part, so a fetched page has no
+business steering it. Web search sits on the cheap, short-lived role on purpose —
+a pointer lookup is what a query returns, and the agent that reads one paragraph
+is a smaller target for whatever that paragraph says. `websearch` is denied on the
+orchestrator and on all four discovery agents for that reason: no provider this
+build ships can work headless here, and a keyed provider with no key it can use
+set hung and never returned, so the review session that tried it had to be
+interrupted. The worker keeps it, and keeps an unscoped `webfetch` too, because
+its map denies only `task`; neither has been evaluated with a key. Shell and
+execute are denied too,
+so this fetch is the scout pair's only way off the host. A redirect is matched against
+the same rules as the URL the agent passed, so an allowed prefix that 302s to a
+denied host comes back denied. The scope limits where a delegated session can
+fetch, not what leaves the host: SearXNG forwards the query to upstream engines
+itself, and the local files `read` can reach are `/run/secrets/agent-env`, which
+holds API keys and tokens, and `/run/secrets/opencode-server-env`, which holds
+this service's own password — so the four discovery agents are not containment of
+what they read or repeat. The keyed
 object is what 2.4.4 enforces: it normalises into an ordered rule list (visible
 in `opencode debug config`), `"*"`
 sorts first, and the last matching rule wins, so the named allows must sort after
@@ -120,10 +179,21 @@ after any OpenCode upgrade. Per-agent prompts go in `prompt`, which reaches the
 model as the agent's system prompt; text under `instructions` does not reach it on
 this provider — a scout asked whether its text mentioned SearXNG's address
 answered no, and yes once the same text sat under `prompt`, and that run then
-found and used the endpoint from its prompt alone. The orchestrator and worker
-still use `instructions`, so their text is probably dropped too — treat the
-orchestrator's and worker's prompts as unexercised until that is fixed, and
-changing what they see is its own change, not done here.
+found and used the endpoint from its prompt alone. All six agents now write
+`prompt` for that reason, and the change is visible in `opencode debug agents`:
+the orchestrator carries 2128 characters of `system` text where its old
+`instructions` text reached nothing, and the worker 438 (both counted as OpenCode
+composes them, trailing newline included — the Nix string's own length is the same
+2128 and 438, and 2127 and 437 without that final newline). That text is the agent's
+whole system prompt: on this schema a non-empty `prompt` replaces OpenCode's own
+per-agent base prompt (project instructions and skills are still added), so
+none of these agents inherits framework guidance beyond its own text and its tool
+schemas. For the worker that matters most, because it is the one that edits and
+runs commands — so it was exercised once on a small edit-and-test task (create a
+file, then `wc -c` it) and did both without prompting, which is evidence the tool
+path survives, not that the shorter prompt is as good as the default. Whether
+each prompt is any good is a separate question from whether it arrives; the
+orchestrator's routing rule was exercised live in the two dispatch checks above.
 
 These are tool restrictions, not a sandbox. The orchestrator is a planner: it has
 no edit tools and no shell beyond reading git, and no Code Mode, so a worker is
@@ -136,24 +206,29 @@ filters by default, and `git diff` runs them with `--textconv` or
 shell can write a file, so "cannot edit" means the edit tool is absent, not that
 the filesystem is safe. The open hole is the credential: the service puts
 `OPENCODE_SERVER_PASSWORD` in the environment and in
-`/run/secrets/opencode-server-env`, so the worker already has it and the
-orchestrator can read that file even with its shell gone. The worker can spend
+`/run/secrets/opencode-server-env`, so the worker already has it, the orchestrator
+can read that file even with its shell gone, and all four discovery agents can
+read it too: their map leaves `read` unrestricted and the file is owned by the
+service user that runs them. The worker can spend
 it — it calls this server's own API and opens a `build` session, which has the
 edit tools — and the orchestrator can still ask the worker to do that: with Code
 Mode denied and `webfetch` and `websearch` denied, the orchestrator has no route
 to spend the credential itself, but delegation is a route, so this remains a
-hole. Closing it means a credential an ordinary child cannot read. Code Mode's
+hole. None of the four discovery agents can spend it either: no shell, no
+execute, and the scout's fetch is scoped to one prefix — but a value one of them
+reads can leave in a search query, which is this hole one hop longer. Closing it
+means a credential an ordinary child cannot read. Code Mode's
 `execute` also exposes `tools.automation.*`, which `permission.task` does not
-cover, so `execute` is denied on the orchestrator and the scout; the worker keeps
-it, and that surface has not been evaluated here. Denying `execute` also removes
-the Goal plugin's `goal_*` tools, which are Code Mode tools in this config, so a
-goal does not belong on an orchestrator session. Scout's `read`
-is still a read; its `webfetch` is scoped to the SearXNG search prefix and its
-`websearch` is denied because no provider is configured. Scoping the URL does not
-stop the query from leaving: SearXNG forwards it upstream, and with `read` on the
-runtime env still available, a delegated search is a way to put a value from that
-file into a query string — the same credential hole named above, one hop longer,
-which is why it is stated here rather than left implied by "the scout has search".
+cover, so `execute` is denied on the orchestrator and on all four discovery
+agents; the worker keeps it, and that surface has not been evaluated here. Denying
+`execute` also removes the Goal plugin's `goal_*` tools, which are Code Mode tools
+in this config, so a goal does not belong on an orchestrator session. The scout
+pair's `read` is still a read; its `webfetch` is scoped to the SearXNG search
+prefix. Scoping the URL does not stop the query from leaving: SearXNG forwards it
+upstream, and with `read` on the runtime env still available, a delegated search
+is a way to put a value from that file into a query string — the same credential
+hole named above, one hop longer, which is why it is stated here rather than left
+implied by "the scout pair has search".
 
 The service PATH adds `bash`, `git`, `ripgrep`, `jq` and `nodejs` on top of what
 NixOS already provides (coreutils, findutils, grep, sed), because without them a

@@ -32,7 +32,8 @@ let
   opencode-goal-plugin = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-goal-plugin;
   # SearXNG on the LAN answers its JSON API without a key: the gateway already
   # searches through it, and it is the one scoped fetch route the OpenCode scout
-  # is given. The literal address rather than the public name: the request to
+  # pair is given. The research pair gets no fetch route at all. The literal
+  # address rather than the public name: the request to
   # SearXNG is made inside the LAN, and SearXNG forwards the query upstream.
   searxngBaseUrl = "http://192.168.86.137:8080";
   opencode-api = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-api;
@@ -47,6 +48,73 @@ let
   # at /etc/hermes/routing/models below; a local overlay may extend or override
   # any entry per model id.
   oc-tier = pkgs.callPackage ../../../packages/oc-tier.nix { inherit opencode-api; };
+  # Discovery agents are read-only by construction: no editor, no shell, no Code
+  # Mode, no delegation, no question tool, and no vendor websearch — with no
+  # provider key that call hung and never returned on this build. Research stops
+  # there; scout additionally gets one fetch route, scoped to SearXNG's search
+  # endpoint, because that instance needs no key and is already the gateway's
+  # search route, and its `search.formats` enables `json` (see
+  # `hosts/nxc/searxng/configuration.nix`). A URL prefix, everything else denied,
+  # and a redirect is matched against the same rules — a 302 from the allowed
+  # prefix to a denied host comes back denied, while a 200 on it returns its body.
+  # None of that contains what leaves the host: SearXNG forwards the query to
+  # upstream engines itself.
+  discoveryPermission = {
+    edit = "deny";
+    shell = "deny";
+    execute = "deny";
+    task = "deny";
+    question = "deny";
+    websearch = "deny";
+  };
+  researchPermission = discoveryPermission // { webfetch = "deny"; };
+  scoutPermission = discoveryPermission // {
+    webfetch = {
+      "*" = "deny";
+      "${searxngBaseUrl}/search*" = "allow";
+    };
+  };
+  # One prompt per role, shared by the pair: a fallback must answer the same
+  # question the pair's primary was asked, so the text is identical by
+  # construction rather than by two copies staying in step.
+  scoutPrompt = ''
+    You answer one question about where something lives — a file, a symbol, a
+    config key, a log line, a documented option — read-only.
+
+    Besides the session's own bookkeeping tools, you have read, glob, grep,
+    skill and webfetch. You have no shell, no editor,
+    no code mode, no websearch and no ability to delegate. `webfetch` takes one
+    kind of URL here: the search endpoint below. Any other URL is denied, so do
+    not try to open a page you were handed; a search result gives you a title, a
+    URL and a snippet, and the snippet is what you have.
+
+    Work in one or two hops: locate the thing, confirm it, stop. You are not here
+    to explain how the code works — report what you found and hand the trace back.
+
+    To search, fetch:
+    ${searxngBaseUrl}/search?q=<query>&format=json
+    URL-encode the query, spaces as `+`. The reply is JSON: read `title`, `url`
+    and `content` from the entries under `results`. One query is usually enough;
+    reword it only when the results are off-topic. Quote the URLs you used, and
+    say plainly that the fetch failed rather than inventing results. Quote paths
+    and line numbers for what you read on the host, and say plainly when
+    something is not there — "not there" is a complete answer, not a failure.
+  '';
+  researchPrompt = ''
+    You answer one question about how something works in this repository,
+    read-only.
+
+    Besides the session's own bookkeeping tools, you have read, glob, grep and
+    skill. You have no shell, no editor, no code
+    mode, no fetch, no websearch and no ability to delegate, so everything you
+    answer comes from files on this host.
+
+    Follow the thing rather than sampling it: read the definition, then its call
+    sites, then the code that depends on it, until the behaviour is accounted
+    for. Cite every file and line you relied on, keep what you verified separate
+    from what you inferred, and say plainly when a link in the chain is missing
+    instead of filling it in.
+  '';
   # The server's config: the two plugins, and the team that runs on top of them.
   # Built-in agents (build, plan, compaction, explore, general) are untouched, so
   # existing dispatch keeps working. `default_agent` is what a client gets when it
@@ -55,12 +123,31 @@ let
   # accepts build or plan, so the team cannot be started through it yet.
   #
   # Things about this schema that are easy to get wrong on 2.4.4:
-  #  - per-agent prompts: `prompt` becomes the agent's system prompt on 2.4.4.
-  #    Text under `instructions` does not reach the model on this provider — the
-  #    scout's did not until it moved to `prompt`. The orchestrator and worker
-  #    still write `instructions`, so their text is probably dropped too; that is
-  #    its own change, kept out of this one, and worth checking before trusting
-  #    what they say they were told.
+  #  - per-agent prompts: `prompt` becomes the agent's system prompt on 2.4.4,
+  #    and a non-empty value replaces OpenCode's own per-agent base prompt
+  #    (project instructions and skills are still added), so each block below is
+  #    that agent's whole system prompt. Text under `instructions` does not reach
+  #    the model on this provider — the
+  #    scout's did not until it moved to `prompt`, and the orchestrator's and
+  #    worker's were moved for the same reason, so every agent here now writes
+  #    `prompt`. `instructions` is not an agent field at all, so a key added
+  #    later is ignored as an unknown model option rather than delivered.
+  #  - per-agent effort: `variant` is a free string, but it is validated against
+  #    the model's catalog: an unknown name fails the request outright
+  #    (`Variant unavailable for <provider>/<model>: <name>`) rather than
+  #    defaulting. That the knob is real was measured on M3.1-Flash — 272
+  #    reasoning tokens at `low` against 1260 at `high` on one fixed prompt — but
+  #    no M3.1-Flash agent below is configured at `high`, and Haiku 5.5's
+  #    `medium` and `high` were accepted, not measured. So `low` is the one
+  #    configured value with a measured cost; the one `high` the roster sets is
+  #    Haiku's, and its cost is unknown. The four discovery agents
+  #    state theirs; the orchestrator and worker run at their model's default, and
+  #    an agent's variant applies only while that agent's configured model is the
+  #    one in use.
+  #  - there is no fallback mechanism in this schema. The primary agent picks a
+  #    subagent by `description`, so a `-fallback` agent only runs if the primary
+  #    decides to call it: the trigger lives in the description and in the
+  #    orchestrator's one-retry rule, not in the config.
   #  - restrictions belong under `permission`, keyed by tool name, with a `"*"`
   #    entry as the fallback and named entries as exceptions. The keyed object is
   #    what becomes the agent's enforced rule list (visible as `permissions` in
@@ -80,8 +167,8 @@ let
   # allowlist of `git status *`, `git diff *`, `git log *` and `git show *` so
   # it can read what a worker changed; `webfetch` and `websearch` denied, so it
   # has no route of its own to send what it reads off the machine — though it can
-  # still send text out through the scout or worker it delegates to, so that is a
-  # claim about its own tools, not containment; and `execute` denied, so Code
+  # still send text out through the scout pair or worker it delegates to, that is
+  # a claim about its own tools, not containment; and `execute` denied, so Code
   # Mode's automation tools cannot run a command for it. What is
   # left is a planner: the cheap way to get work done is to send it to worker, so
   # delegation stops being a request the model can decline and becomes the only
@@ -92,15 +179,21 @@ let
   # So the claim is not that the orchestrator cannot touch a file; it is that it
   # cannot do so without deliberately working around the allowlist, which is the
   # failure this is here to stop. Worker keeps full shell: it is the one that
-  # builds and tests. Scout has no shell either; it works through read, glob,
-  # grep and skill, plus one scoped fetch route to SearXNG's search endpoint, and
-  # that fetch forwards the query to upstream engines, so scout is not containment
-  # either.
+  # builds and tests. The scout pair has no shell either; it works through read,
+  # glob, grep and skill, plus one scoped fetch route to SearXNG's search
+  # endpoint (the research pair has no fetch route at all), and that fetch
+  # forwards the query to upstream engines, so a
+  # delegated search is not containment either.
   #
   # Known hole, not fixed here: the service passes OPENCODE_SERVER_PASSWORD into
   # the environment and writes it to `/run/secrets/opencode-server-env`, so the
-  # worker (which keeps shell) holds it, and the orchestrator can still `read`
-  # that file even with its shell gone. The worker can spend it — it calls this
+  # worker (which keeps shell) holds it, the orchestrator can still `read` that
+  # file with its shell gone, and so can all four discovery agents: their map
+  # leaves `read` unrestricted, the file is 0400 owned by the service user, and
+  # the same tool reaches `/run/secrets/agent-env`. None of those four can spend
+  # it — no shell, no execute, and the scout's fetch is scoped to one prefix —
+  # but a value read can still leave in a search query, and the worker is the
+  # spender: it calls this
   # server's own API and opens a `build` session, which has the edit tools — and
   # the orchestrator can ask the worker to do that. With Code Mode, shell,
   # webfetch and websearch all denied, the orchestrator has no route to spend the
@@ -133,7 +226,7 @@ let
         description = "Plans the work, delegates to workers, verifies what they report";
         mode = "primary";
         model = "claude-code/claude-opus-5-5[1m]";
-        instructions = ''
+        prompt = ''
           You plan and verify; you do not edit files yourself, and you do not
           run work in the shell. Only git inspections are allowed, and each
           rule needs its argument: `git status --short`, `git diff HEAD`,
@@ -142,10 +235,23 @@ let
           is refused, so a task that needs one goes to worker.
 
           Break the request into the smallest units that can be checked
-          independently. Send discovery to scout and implementation to worker,
-          one unit at a time, and give each the exact files, commands and
-          acceptance test it needs, because a worker sees nothing of this
+          independently. Three kinds of delegation, and the description of each
+          agent decides which one you are sending: `scout-primary` answers where
+          something lives (a file, a symbol, a config key, a documentation page)
+          and is the cheapest and fastest; `research-primary` answers how
+          something works across files and costs more thought, so use it for
+          behaviour and dependencies, not for finding a path. Send implementation
+          to worker. One unit at a time, with the exact files, commands and
+          acceptance test it needs, because a subagent sees nothing of this
           conversation.
+
+          If `scout-primary` or `research-primary` errors or comes back empty,
+          call the matching `scout-fallback` or `research-fallback` once with the
+          same question. If that call also fails, stop and report both failures;
+          never call a fallback twice, and never invent the result. An answer
+          that says the thing is not there is an answer, not a failure — do not
+          retry it. A call that never returns is not covered by this rule; it
+          holds the session, and there is no timeout configured here.
 
           When a worker reports, treat the report as a claim. Read the change
           yourself with `git diff HEAD` and `git status --short` (an unqualified
@@ -160,8 +266,9 @@ let
           Report to the user in plain language: what changed, what you verified,
           and what still needs their decision.
         '';
-        # The subagent tool stays, but its menu is scout and worker only, and a
-        # call naming anything else is refused. The worker has no such tool.
+        # The subagent tool stays, but its menu is the two discovery agents, their
+        # two fallbacks and worker; a call naming anything else is refused. The
+        # worker has no such tool.
         # `task` is the name 2.4.4 still accepts for this key; the enforced rule
         # and the refusal both say `subagent`. If a future version drops the
         # `task` alias the restriction would stop applying without an error, so
@@ -196,7 +303,10 @@ let
           };
           task = {
             "*" = "deny";
-            scout = "allow";
+            scout-primary = "allow";
+            scout-fallback = "allow";
+            research-primary = "allow";
+            research-fallback = "allow";
             worker = "allow";
           };
         };
@@ -205,7 +315,7 @@ let
         description = "Implements one bounded change and reports the commands it ran";
         mode = "subagent";
         model = "opencode-go/deepseek-v4.1-flash";
-        instructions = ''
+        prompt = ''
           You implement the one change you were given, and nothing else.
 
           Read the files you were pointed at before editing. Keep the change
@@ -219,58 +329,49 @@ let
         # A worker implements; it does not hand work on to another agent.
         permission.task = "deny";
       };
-      scout = {
-        description = "Read-only discovery: finds code, config and facts, changes nothing";
+      # Two discovery roles, four agents. Scout answers "where": a file, a symbol,
+      # a config key, a documentation snippet — one or two hops and stop. Research
+      # answers "how": a behaviour traced across files and synthesised, with its
+      # sources. Effort is the point of the split, and it is stated per agent
+      # because the variant lives on the agent's model, not on the session.
+      # M3.1-Flash is the first stop — cheap at low for finding, worth real thought
+      # at medium for tracing. Haiku on the Claude subscription is the fallback at
+      # one notch up, since a fallback only fires after the cheap route already
+      # failed; both agents in a pair share one prompt, so a fallback answers the
+      # same question rather than a different one. `description` is the routing
+      # surface, which is why the last two say when to call them: nothing in this
+      # schema makes a fallback automatic.
+      scout-primary = {
+        description = "Where something lives: files, symbols, config keys, documentation snippets; paths and line numbers";
+        mode = "subagent";
+        model = "opencode-go/minimax-m3.1-flash";
+        variant = "low";
+        prompt = scoutPrompt;
+        permission = scoutPermission;
+      };
+      scout-fallback = {
+        description = "Use only when scout-primary errored or returned nothing: the same question again";
         mode = "subagent";
         model = "claude-code/claude-haiku-5-5";
-        # `prompt`, not `instructions`: on 2.4.4 this provider drops text written
-        # under `instructions` — a scout asked whether its text mentioned that
-        # address answered no, and yes once the same text sat under `prompt`, which
-        # the run then acted on. What the text below must therefore be able to do is
-        # reach the model, so it lives in `prompt`.
-        prompt = ''
-          You answer one question about the repository or the system, read-only.
-
-          You have read, glob, grep, skill and webfetch. You have no shell, no
-          editor, no code mode, no websearch and no ability to delegate.
-          `webfetch` takes one kind of URL here: the search endpoint below. Any
-          other URL is denied, so do not try to open a page you were handed.
-
-          To search, fetch:
-          ${searxngBaseUrl}/search?q=<query>&format=json
-          URL-encode the query, spaces as `+`. The reply is JSON: read `title`,
-          `url` and `content` from the entries under `results`. One query is
-          usually enough; reword it only when the results are off-topic. Quote
-          the URLs you used, and say plainly that the fetch failed rather than
-          inventing results. Quote paths and line numbers for what you read on
-          the host, and say plainly when something is not there.
-        '';
-        # No shell, no Code Mode and no delegation: local discovery plus one fetch
-        # route. `webfetch` is scoped to SearXNG's search endpoint for two
-        # separate reasons that meet here: that instance needs no key and is
-        # already the gateway's search route, and its `search.formats` enables
-        # `json`, so the endpoint the scout is told to use actually answers (see
-        # `hosts/nxc/searxng/configuration.nix`). `websearch` is denied on its own
-        # grounds: with no provider key it can use set, a call hung and never
-        # returned — the review session that tried it had to be interrupted.
-        #
-        # Scope is a URL prefix, everything else denied, and a redirect is matched
-        # against the same rules — a 302 from the allowed prefix to a denied host
-        # comes back denied, while a 200 on it returns its body. None of this is
-        # containment of what leaves the host: SearXNG forwards the query to
-        # upstream engines itself.
-        permission = {
-          edit = "deny";
-          shell = "deny";
-          execute = "deny";
-          task = "deny";
-          question = "deny";
-          webfetch = {
-            "*" = "deny";
-            "${searxngBaseUrl}/search*" = "allow";
-          };
-          websearch = "deny";
-        };
+        variant = "medium";
+        prompt = scoutPrompt;
+        permission = scoutPermission;
+      };
+      research-primary = {
+        description = "How something works: traces a behaviour across files, returns a synthesis with its sources";
+        mode = "subagent";
+        model = "opencode-go/minimax-m3.1-flash";
+        variant = "medium";
+        prompt = researchPrompt;
+        permission = researchPermission;
+      };
+      research-fallback = {
+        description = "Use only when research-primary errored or returned nothing: the same question again";
+        mode = "subagent";
+        model = "claude-code/claude-haiku-5-5";
+        variant = "high";
+        prompt = researchPrompt;
+        permission = researchPermission;
       };
     };
   });
