@@ -48,6 +48,84 @@
       inputs.home-manager.follows = "home-manager";
     };
 
+    # Pinned to NookBridge main at 0e1d9f5. The operator census
+    # (`nookctl notes edit-census`) now also compares the chunked document
+    # decode against the whole one and prints the result as `chunked-*` lines —
+    # `span-tokens`, `compared`, `equal`, `different`, `whole-refused`,
+    # `failed-after-scan`, `refused-both`, `retried`, `scan-refused` and
+    # `not-compared` — and it takes `--span-tokens <1..30000>` (default 128) to
+    # set the span budget that comparison parses with (#351). The counts are
+    # content-free and the command is still read-only, ungated and bounded. The
+    # census section is required on the wire with no negotiation, so `nookctl`
+    # and the daemon must come from the same pin: a skew fails the command
+    # closed as `invalid_response` rather than print an unaccounted number.
+    #
+    # The chunked decode that comparison measures ships with this pin — the span
+    # scan (#346), the range parse (#348) and the range-by-range decode (#350) —
+    # but has no production caller. Nothing in `src/` outside the decoder's own
+    # module reaches `scanNativeSpans`, `parseNativeRanges` or
+    # `decodeNoteDocumentNativeChunked`; only the census comparison calls
+    # `compareChunkedProjection`. Reads and writes still take the
+    # whole-document decode.
+    #
+    # The read path does change shape, additively to the body protocol the
+    # previous pin introduced. Decoding a stored document and serialising it to
+    # Markdown now run in one long-lived worker thread, one job at a time: a read
+    # goes there from its first attempt when its stored document is over
+    # `WORKER_ROUTING_CHARS` (32,768 characters) or when it offered to take a
+    # declared body, and stays on the main thread below that, where the handover
+    # would cost more than the work (#342). The worker receives the derived
+    # placeholder key, never the database key, and every decision — the lock
+    # check, the content refusal, the write path — stays on the main thread. A
+    # worker that times out, runs out of heap or crashes does not stop the
+    # daemon: a read that offered a body answers `unavailable`, the categorical
+    # answer an unreadable note already got, and a read that made no offer falls
+    # back to projecting inline with a byte-identical result. Three deaths inside
+    # a minute make the worker path answer `unavailable` for thirty seconds. Each
+    # death is logged as a closed `projection.worker.exit` record carrying a
+    # reason of `timeout`, `heap` or `crash` and nothing else. The daemon now
+    # refuses to start when the worker entry is missing from the build, so a
+    # broken package fails at startup rather than one read at a time.
+    #
+    # A large row projected on the main thread now takes a process-wide single
+    # slot, and a read that finds it held drops its row, waits under its own
+    # request budget and re-takes its snapshot — re-checking the revision and the
+    # lock — instead of queueing with the row in memory (#343). A caller that
+    # negotiated no body never sees `busy` from that gate. It is inert on this
+    # host: every snapshot read still refuses a row over
+    # `STORED_CONTENT_READ_BYTES` (262,144 bytes) before the slot can be reached,
+    # which needs `MAIN_THREAD_ROW_CHARS` (262,144 UTF-16 code units, never more
+    # than the UTF-8 bytes of the same text), so the gate is exercised only by
+    # tests until upstream #337 raises that refusal.
+    #
+    # The census classifies each note through the same route, so a corpus census
+    # no longer decodes every large note on the main thread; a note whose row it
+    # could not project is reported `unavailable` instead of being decoded inline
+    # with no permit.
+    #
+    # The rest is refactoring and tooling with no deployed answer behind it.
+    # #340 splits the size-limit registry into admission, request-body,
+    # response-body, large-body-slot and composition-relay entries without
+    # changing a value — `ADMISSION_ROW_BYTES` stays 262,144, the old
+    # `WIRE_BODY_BYTES` of 524,288 becomes both `REQUEST_BODY_BYTES` and
+    # `RESPONSE_BODY_BYTES`, and the native document bound splits into a decode
+    # and an emit entry (both 262,144). #341 moves the stored-content decode and
+    # the Markdown projection into `stored-content-projection.ts`; #345 folds the
+    # native decode over spans of top-level nodes inside the decoder module, with
+    # a test-only span boundary. #344 measures a block's canonical bytes once per
+    # block instead of building the canonical string, with an equivalence test
+    # against the old serialiser. #349 is prettier on fifteen files and #347
+    # names the bernie fork in NookBridge's own `AGENTS.md`. `package.json` and
+    # `package-lock.json` are unchanged between the two pins, so `npmDepsHash`
+    # is unchanged and the package still builds.
+    #
+    # One divergence to know about, which this pin does not require: the upstream
+    # non-Nix installer now renders `MemoryAccounting=yes` and `MemoryMax=4G` into
+    # the unit it writes (`scripts/install-systemd.sh`), on the reasoning that the
+    # worker is a second V8 heap inside the service. `modules/nookbridge.nix`
+    # renders the unit that runs here and sets no memory ceiling, so the shipped
+    # daemon is unbounded in memory as before.
+    #
     # Earlier pin 654305e: the merge of NookBridge #300, where a note is no longer
     # refused whole because one block has no Markdown spelling: the codec is
     # asked block by block, and only the block it cannot spell is preserved
@@ -290,7 +368,7 @@
     # of the operator's, and the auth commands read the key from the systemd
     # credential slot rather than a development key file beside the state.
     #
-    # This revision `32b2441f1d7c666d5aa6f5e730221aff2f369b78` is 13 commits
+    # Earlier pin `32b2441f1d7c666d5aa6f5e730221aff2f369b78`: 13 commits
     # after the previous pin `f5e1b39a2f91db2f53edf3f4040795f29ff70e66`
     # (revCount 800 to 813) and is the merge of #338, which completes the return
     # trip of the framing work: a `notes.get` whose Markdown does not fit one
@@ -430,7 +508,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=32b2441f1d7c666d5aa6f5e730221aff2f369b78";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=0e1d9f5eea1caed0b3c349d9a89cbe85c39c5166";
       flake = false;
     };
 
