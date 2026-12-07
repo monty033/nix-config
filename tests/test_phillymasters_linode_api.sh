@@ -5,9 +5,17 @@
 # that answers from the scenario each test sets, so the scripts run their real code paths
 # against a fake API. ssh, tailscale and nc are stubs for the same reason.
 #
-# What these tests cannot prove: that the real API accepts the request these scripts build.
-# No call was made against Linode, read-only or otherwise, so the first real run is the one
-# that answers that. See hosts/phillymasters/README.md.
+# Two things here exist because of the first real read-only API test (#651):
+#
+#   - the curl stub parses its --config stream with curl's own grammar, one directive per line,
+#     and refuses a line that holds two. The bug was a config built by command substitution:
+#     the newline was stripped and "header = ...header = ..." glued together, curl silently read
+#     the first value and dropped the rest, so X-Filter was never sent and delete-cloud-host.sh
+#     read bifrost as the machine to delete. The stub used to ignore the config entirely, which
+#     is why every test passed while that was true.
+#   - the stub's fake account always holds bifrost as a decoy, and the real curl test at the
+#     bottom runs the actual curl binary against a local listener and checks the headers arrive
+#     as separate headers, with the body.
 #
 # Every case also asserts the API token is nowhere in the stub's argv, in the scripts' stdout
 # or in their stderr; the fake token makes that a greppable string.
@@ -21,7 +29,8 @@ if [ ! -f "$SCRIPTS/create-cloud-host.sh" ]; then
 fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pm-linode-api-test.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+LISTENER_PID=""
+trap 'if [ -n "$LISTENER_PID" ]; then kill "$LISTENER_PID" 2>/dev/null || true; fi; rm -rf "$tmp"' EXIT
 
 TOKEN_VALUE="linode-fake-token-0123456789abcdef"
 ARGV_LOG=$tmp/curl-argv.log
@@ -46,9 +55,10 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 cat > "$tmp/bin/curl" <<'STUB'
 #!/usr/bin/env bash
-# Fake curl. Records its argv (to prove the token is not there), reads the --config stream
-# (where the token must be), and answers from the environment the test set. It prints the
-# body and then the status code, which is what the scripts' -w asks a real curl for.
+# Fake curl. Parses the --config stream the way curl does -- one directive per line,
+# key = "value", backslash escapes -- and refuses a line carrying two directives, which is the
+# shape that broke the real thing. Records its argv (to prove the token is not there) and the
+# raw config, then answers from the environment the test set.
 set -uo pipefail
 argv=("$@")
 method=GET
@@ -61,7 +71,80 @@ while [ $# -gt 0 ]; do
     *) url=$1; shift ;;
   esac
 done
-config=$(cat)
+
+raw_config=$(cat)
+
+die() { printf 'curl-stub: %s\n' "$*" >&2; exit 97; }
+
+trim() {
+  local s=$1
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "$s"
+}
+
+# unquote <rest-of-line> sets VALUE. A quoted value is read to its closing quote, escapes
+# included; anything but whitespace after that quote means the line holds a second directive.
+unquote() {
+  local s=$1 out="" i=1 n=${#1} c closed=0
+  if [ "${s:0:1}" != '"' ]; then VALUE=$(trim "$s"); return 0; fi
+  while [ "$i" -lt "$n" ]; do
+    c=${s:i:1}
+    if [ "$c" = '\' ]; then
+      i=$((i+1))
+      [ "$i" -lt "$n" ] || die "config line ends in a backslash: $s"
+      c=${s:i:1}
+      case "$c" in
+        n) out+=$'\n' ;;
+        t) out+=$'\t' ;;
+        r) out+=$'\r' ;;
+        '"') out+='"' ;;
+        '\') out+='\' ;;
+        *) die "config escape backslash-$c is not one curl knows: $s" ;;
+      esac
+      i=$((i+1))
+      continue
+    fi
+    if [ "$c" = '"' ]; then
+      i=$((i+1)); closed=1; break
+    fi
+    out+=$c
+    i=$((i+1))
+  done
+  [ "$closed" = 1 ] || die "config line starts a quote it never closes: $s"
+  if [ -n "$(trim "${s:i}")" ]; then
+    die "two directives on one config line: $s"
+  fi
+  VALUE=$out
+}
+
+headers=()
+data_binary=""
+while IFS= read -r line || [ -n "$line" ]; do
+  line=$(trim "$line")
+  [ -n "$line" ] || continue
+  case "$line" in '#'*) continue ;; esac
+  key=$(trim "${line%%=*}")
+  [ "$key" != "$line" ] || die "config line has no '=' in it: $line"
+  unquote "$(trim "${line#*=}")"
+  case "$key" in
+    header) headers+=("$VALUE") ;;
+    data-binary) data_binary=$VALUE ;;
+    *) die "unexpected config directive '$key'" ;;
+  esac
+done <<< "$raw_config"
+
+header_value() { # <name>
+  local h name
+  for h in "${headers[@]}"; do
+    name=${h%%:*}
+    if [ "${name,,}" = "${1,,}" ]; then
+      printf '%s' "${h#*: }"
+      return 0
+    fi
+  done
+  return 1
+}
 
 path=${url#*://}
 path=/${path#*/}
@@ -73,13 +156,46 @@ path=${path%%\?*}
 } >> "${FAKE_ARGV_LOG:?}"
 {
   printf '%s\n' "=== $method $path"
-  printf '%s\n' "$config"
+  printf '%s\n' "$raw_config"
 } >> "${FAKE_CONFIG_LOG:?}"
 
 emit() { printf '%s\n%s\n' "$1" "${2:-200}"; }
 
-list_body=${FAKE_LIST_BODY:-}
-[ -n "$list_body" ] || list_body='{"data":[]}'
+# The account always holds bifrost: the production Caddy front, untagged, and the machine the
+# missing X-Filter exposed. Tests add instances around it with FAKE_EXTRA_INSTANCES.
+account() {
+  local decoy='{"id":1000,"label":"bifrost","status":"running","tags":[],"ipv4":["192.0.2.10"]}'
+  local extra=${FAKE_EXTRA_INSTANCES:-}
+  [ -n "$extra" ] || extra='[]'
+  jq -c -n --argjson decoy "$decoy" --argjson extra "$extra" '[$decoy] + $extra'
+}
+
+list_response() {
+  local filter label
+  if [ "${FAKE_IGNORE_FILTER:-0}" = 1 ]; then
+    account | jq -c '{data: .}'
+    return 0
+  fi
+  if filter=$(header_value X-Filter); then
+    label=$(printf '%s' "$filter" | jq -r '.label // empty' 2>/dev/null)
+    if [ -n "$label" ]; then
+      account | jq -c --arg l "$label" '{data: [.[] | select(.label == $l)]}'
+      return 0
+    fi
+  fi
+  # No usable X-Filter: this is what a real server answers, and the scripts must catch it.
+  account | jq -c '{data: .}'
+}
+
+instance_response() { # <id>
+  jq -c -n --argjson id "$1" \
+    --arg label "${FAKE_GET_INSTANCE_LABEL:-pm-vm-cloud}" \
+    --argjson tags "${FAKE_GET_INSTANCE_TAGS:-[\"philly-masters\"]}" \
+    --arg status "${FAKE_INSTANCE_STATUS:-running}" \
+    --arg ip "${FAKE_IPV4:-198.51.100.10}" \
+    '{id:$id,label:$label,status:$status,tags:$tags,ipv4:[$ip]}'
+}
+
 regions_body=${FAKE_REGIONS_BODY:-}
 [ -n "$regions_body" ] || regions_body='{"data":[{"id":"us-east","label":"Newark, NJ"},{"id":"us-west","label":"Fremont, CA"}]}'
 types_body=${FAKE_TYPES_BODY:-}
@@ -90,14 +206,33 @@ case "$method $path" in
     emit '{"username":"fake-account"}' "${FAKE_PROFILE_STATUS:-200}"
     ;;
   "GET /v4/linode/instances")
-    emit "$list_body" "${FAKE_LIST_STATUS:-200}"
+    emit "$(list_response)" "${FAKE_LIST_STATUS:-200}"
     ;;
   "POST /v4/linode/instances")
-    if [ "${FAKE_CREATE_STATUS:-200}" = 200 ]; then
-      emit "{\"id\":${FAKE_CREATE_ID:-4242},\"label\":\"pm-vm-cloud\",\"status\":\"provisioning\",\"ipv4\":[\"${FAKE_IPV4:-198.51.100.10}\"]}" 200
-    else
+    if [ "${FAKE_CREATE_STATUS:-200}" != 200 ]; then
       emit '{"errors":[{"reason":"fake failure"}]}' "$FAKE_CREATE_STATUS"
+      exit 0
     fi
+    # The body is the request. A script whose config lost data-binary must fail here rather
+    # than get an instance that happens to look right.
+    [ -n "$data_binary" ] || die "the POST arrived with no body: data-binary was lost"
+    if ! printf '%s' "$data_binary" | jq -e '
+          .label == "pm-vm-cloud"
+          and .region == "us-east"
+          and .type == "g6-standard-1"
+          and .image == "linode/debian12"
+          and .tags == ["philly-masters"]
+          and .booted == true
+          and ((.root_pass // "") | length) >= 12' >/dev/null 2>&1; then
+      die "the POST body is not the JSON this test expects: $data_binary"
+    fi
+    resp=$(printf '%s' "$data_binary" | jq -c --argjson id "${FAKE_CREATE_ID:-4242}" \
+      --arg status provisioning --arg ip "${FAKE_IPV4:-198.51.100.10}" \
+      '{id:$id,label:.label,region:.region,type:.type,image:.image,status:$status,tags:.tags,ipv4:[$ip]}')
+    if [ -n "${FAKE_CREATE_ECHO_LABEL:-}" ]; then
+      resp=$(printf '%s' "$resp" | jq -c --arg l "$FAKE_CREATE_ECHO_LABEL" '.label = $l')
+    fi
+    emit "$resp" 200
     ;;
   "GET /v4/regions")
     emit "$regions_body" "${FAKE_REGIONS_STATUS:-200}"
@@ -109,7 +244,7 @@ case "$method $path" in
     if [ -e "$FAKE_STATE/deleted" ]; then
       emit '{"errors":[{"reason":"Not found"}]}' 404
     else
-      emit "{\"id\":${FAKE_CREATE_ID:-4242},\"status\":\"${FAKE_INSTANCE_STATUS:-running}\",\"ipv4\":[\"${FAKE_IPV4:-198.51.100.10}\"]}" "${FAKE_INSTANCE_GET_STATUS:-200}"
+      emit "$(instance_response "${path##*/}")" "${FAKE_INSTANCE_GET_STATUS:-200}"
     fi
     ;;
   "DELETE /v4/linode/instances/"*)
@@ -286,17 +421,48 @@ run_delete() {
     "$SCRIPTS/delete-cloud-host.sh" --token-file "$tmp/token" "$@" )
 }
 
+# One pm-vm-cloud instance, tagged the way create-cloud-host.sh tags it.
+TAGGED_CLOUD='[{"id":4242,"label":"pm-vm-cloud","status":"running","tags":["philly-masters"],"ipv4":["198.51.100.10"]}]'
+
+# ---------------------------------------------------------------------------------------
+# The stub's config parser
+# ---------------------------------------------------------------------------------------
+
+# (a) The shape that broke #651: a config built by command substitution, so the newline was
+# stripped and the next directive was glued on. curl reads the first quoted value and silently
+# drops the rest; this stub must not, or the bug can come back unseen.
+reset
+if printf '%s\n' 'header = "Content-Type: application/json"header = "X-Filter: {\"label\":\"pm-vm-cloud\"}"' \
+   | "$tmp/bin/curl" -sS -K - "http://api.test/v4/profile" > "$tmp/glued.out" 2> "$tmp/glued.err"; then
+  fail "the curl stub accepted a config line carrying two directives"
+fi
+contains "$tmp/glued.err" "two directives on one config line"
+pass "stub: a config line with two directives is rejected"
+
+# And a well-formed config is still read: every directive on its own line.
+reset
+out=$(printf '%s\n' 'header = "Accept: application/json"' 'header = "X-Filter: {\"label\":\"pm-vm-cloud\"}"' \
+  | "$tmp/bin/curl" -sS -K - "http://api.test/v4/linode/instances")
+[ "$(printf '%s' "$out" | tail -n 1)" = 200 ] || fail "the curl stub could not read a well-formed config"
+[ "$(printf '%s' "$out" | head -n 1)" = '{"data":[]}' ] \
+  || fail "the curl stub did not apply the X-Filter it parsed: $(printf '%s' "$out" | head -n 1)"
+pass "stub: a well-formed config is parsed and its X-Filter applied"
+
 # ---------------------------------------------------------------------------------------
 # create-cloud-host.sh
 # ---------------------------------------------------------------------------------------
 
 reset
-FAKE_LIST_BODY='{"data":[]}' run_case "create: happy path" 0 run_create --confirm create-pm-vm-cloud
+run_case "create: happy path" 0 run_create --confirm create-pm-vm-cloud
+contains "$tmp/out" "no Linode is labelled pm-vm-cloud, and nothing else came back"
 contains "$tmp/out" "created Linode id 4242"
 contains "$tmp/out" "running at 198.51.100.10"
 contains "$tmp/out" "scripts/phillymasters/install-cloud-host.sh --target root@198.51.100.10"
 contains "$tmp/out" "--confirm root@198.51.100.10"
 contains "$tmp/out" "\$12/month"
+# The API reports disk in MiB; 51200 is 50 GiB, not 51200.
+contains "$tmp/out" "50 GiB disk"
+not_contains "$tmp/out" "51200 GiB"
 grep -Fq '=== POST /v4/linode/instances' "$ARGV_LOG" || fail "create: no POST was sent"
 grep -Fq 'header = "Authorization: Bearer '"$TOKEN_VALUE"'"' "$CONFIG_LOG" \
   || fail "create: the token did not reach curl on stdin, where it belongs"
@@ -310,6 +476,11 @@ contains "$tmp/requests" '"label":"pm-vm-cloud"'
 contains "$tmp/requests" '"region":"us-east"'
 contains "$tmp/requests" '"type":"g6-standard-1"'
 contains "$tmp/requests" "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTheTestsOnly"
+# Nothing in the config is glued onto the line before it.
+if grep -q 'application/json"header' "$CONFIG_LOG"; then
+  fail "create: two config directives were written on one line"
+fi
+pass "create: every curl config directive is on its own line"
 
 # The throwaway root password is in the request and nowhere else.
 root_pass=$(sed -n 's/.*"root_pass":"\([^"]*\)".*/\1/p' "$tmp/requests" | head -n 1)
@@ -322,10 +493,17 @@ not_contains "$tmp/err" "$root_pass"
 pass "create: the root password is not printed"
 
 reset
-FAKE_LIST_BODY='{"data":[{"id":777,"label":"pm-vm-cloud","status":"running"}]}' \
-  run_case "create: a Linode labelled pm-vm-cloud already exists" 1 \
-  run_create --confirm create-pm-vm-cloud
+FAKE_EXTRA_INSTANCES='[{"id":777,"label":"pm-vm-cloud","status":"running","tags":["philly-masters"]}]' \
+  run_case "create: a Linode labelled pm-vm-cloud already exists" 1 run_create --confirm create-pm-vm-cloud
 contains "$tmp/err" "already exists (id 777, running)"
+no_post
+
+# (b) A server that ignores X-Filter answers with the account, bifrost included. The create
+# must refuse rather than call bifrost the pool's machine, and must not POST.
+reset
+FAKE_IGNORE_FILTER=1 run_case "create: the server ignores the label filter" 1 run_create --confirm create-pm-vm-cloud
+contains "$tmp/err" "1000 bifrost"
+contains "$tmp/err" "label filter was not applied"
 no_post
 
 reset
@@ -350,9 +528,18 @@ contains "$tmp/err" "the Linode exists: id 4242, 198.51.100.10, and it bills hou
 contains "$tmp/err" "delete-cloud-host.sh --confirm delete-pm-vm-cloud"
 contains "$tmp/err" "still 'provisioning' after 0s"
 
+# The answer to the POST is checked against the request. An instance that comes back with
+# another label is not the machine that was asked for, and must not be installed as the pool's.
 reset
-FAKE_LIST_BODY='{"data":[]}' INSTALL_SCRIPT="$tmp/bin/install-cloud-host.sh" \
-  FAKE_INSTALL_ARGV="$tmp/install-argv" \
+FAKE_CREATE_ECHO_LABEL=bifrost \
+  run_case "create: the answer to the POST does not match the request" 1 run_create --confirm create-pm-vm-cloud
+contains "$tmp/err" "does not match the request"
+contains "$tmp/err" "label=bifrost"
+contains "$tmp/err" "the Linode exists: id 4242"
+contains "$tmp/err" "delete-cloud-host.sh --confirm delete-pm-vm-cloud"
+
+reset
+INSTALL_SCRIPT="$tmp/bin/install-cloud-host.sh" FAKE_INSTALL_ARGV="$tmp/install-argv" \
   run_case "create: --then-install hands over with the same address" 0 \
   run_create --confirm create-pm-vm-cloud --then-install --age-key-from root@pm-vm-home
 contains "$tmp/install-argv" "--target
@@ -364,8 +551,8 @@ root@pm-vm-home"
 contains "$tmp/out" "is installed as pm-vm-cloud"
 
 reset
-FAKE_LIST_BODY='{"data":[]}' INSTALL_SCRIPT="$tmp/bin/install-cloud-host.sh" \
-  FAKE_INSTALL_ARGV="$tmp/install-argv" FAKE_INSTALL_STATUS=1 \
+INSTALL_SCRIPT="$tmp/bin/install-cloud-host.sh" FAKE_INSTALL_ARGV="$tmp/install-argv" \
+  FAKE_INSTALL_STATUS=1 \
   run_case "create: --then-install reports an install that failed" 1 \
   run_create --confirm create-pm-vm-cloud --then-install --age-key-from root@pm-vm-home
 contains "$tmp/err" "install-cloud-host.sh failed"
@@ -373,14 +560,12 @@ contains "$tmp/err" "the Linode exists: id 4242"
 contains "$tmp/err" "delete-cloud-host.sh --confirm delete-pm-vm-cloud"
 
 reset
-FAKE_LIST_BODY='{"data":[]}' run_case "create: --then-install without --age-key-from" 1 \
-  run_create --confirm create-pm-vm-cloud --then-install
+run_case "create: --then-install without --age-key-from" 1 run_create --confirm create-pm-vm-cloud --then-install
 contains "$tmp/err" "--then-install needs --age-key-from"
 no_post
 
 reset
-FAKE_LIST_BODY='{"data":[]}' run_case "create: --preflight-only" 0 \
-  run_create --confirm create-pm-vm-cloud --preflight-only
+run_case "create: --preflight-only" 0 run_create --confirm create-pm-vm-cloud --preflight-only
 contains "$tmp/out" "preflight OK; nothing was created"
 no_post
 
@@ -415,7 +600,7 @@ KH
 
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ipv4":["198.51.100.10"]}]}' \
+FAKE_EXTRA_INSTANCES="$TAGGED_CLOUD" \
   run_case "delete: happy path" 0 run_delete --confirm delete-pm-vm-cloud
 grep -Fq '=== DELETE /v4/linode/instances/4242' "$ARGV_LOG" || fail "delete: no DELETE was sent"
 contains "$tmp/out" "now answers 404; the Linode is gone"
@@ -431,31 +616,55 @@ grep -Fq '198.51.100.100 ' "$KNOWN_HOSTS_FILE" || fail "delete: the neighbouring
 grep -q '^bifrost ' "$KNOWN_HOSTS_FILE" || fail "delete: an unrelated known_hosts entry was removed"
 pass "delete: known_hosts keeps the neighbours and loses this machine"
 
+# (b) The failure from the first real run: no X-Filter reached the server, so the answer was
+# the whole account, bifrost first. Nothing may be deleted, and the message has to say why.
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[]}' run_case "delete: no Linode labelled pm-vm-cloud" 1 run_delete --confirm delete-pm-vm-cloud
+FAKE_IGNORE_FILTER=1 \
+  run_case "delete: the server ignores the label filter" 1 run_delete --confirm delete-pm-vm-cloud
+contains "$tmp/err" "1000 bifrost"
+contains "$tmp/err" "label filter was not applied"
+no_delete
+
+# (c) A pm-vm-cloud that create-cloud-host.sh did not rent: the label alone is not enough.
+reset
+seed_known_hosts
+FAKE_EXTRA_INSTANCES='[{"id":4242,"label":"pm-vm-cloud","status":"running","tags":[],"ipv4":["198.51.100.10"]}]' \
+  run_case "delete: a pm-vm-cloud without the philly-masters tag" 1 run_delete --confirm delete-pm-vm-cloud
+contains "$tmp/err" "does not carry the philly-masters tag"
+no_delete
+
+# (d) The instance changes between the lookup and the delete: the second read must catch it.
+reset
+seed_known_hosts
+FAKE_EXTRA_INSTANCES="$TAGGED_CLOUD" FAKE_GET_INSTANCE_LABEL=bifrost \
+  run_case "delete: the instance is relabelled before the delete" 1 run_delete --confirm delete-pm-vm-cloud
+contains "$tmp/err" "is labelled 'bifrost' now, not pm-vm-cloud"
+no_delete
+
+reset
+seed_known_hosts
+run_case "delete: no Linode labelled pm-vm-cloud" 1 run_delete --confirm delete-pm-vm-cloud
 contains "$tmp/err" "there is no Linode labelled pm-vm-cloud"
 no_delete
 
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[{"id":1,"label":"pm-vm-cloud","status":"running"},{"id":2,"label":"pm-vm-cloud","status":"offline"}]}' \
+FAKE_EXTRA_INSTANCES='[{"id":1,"label":"pm-vm-cloud","status":"running","tags":["philly-masters"]},{"id":2,"label":"pm-vm-cloud","status":"offline","tags":["philly-masters"]}]' \
   run_case "delete: two Linodes labelled pm-vm-cloud" 1 run_delete --confirm delete-pm-vm-cloud
 contains "$tmp/err" "2 Linodes are labelled pm-vm-cloud (ids 1, 2)"
 no_delete
 
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ipv4":["198.51.100.10"]}]}' \
-  FAKE_CLOUD_INSTANCES='phillymasters' \
+FAKE_EXTRA_INSTANCES="$TAGGED_CLOUD" FAKE_CLOUD_INSTANCES='phillymasters' \
   run_case "delete: the pool is still on the machine" 1 run_delete --confirm delete-pm-vm-cloud
 contains "$tmp/err" "still has Incus instance(s): phillymasters"
 no_delete
 
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ipv4":["198.51.100.10"]}]}' \
-  FAKE_HOME_REMOTES='local
+FAKE_EXTRA_INSTANCES="$TAGGED_CLOUD" FAKE_HOME_REMOTES='local
 pm-vm-cloud' \
   run_case "delete: the control host still has the remote" 1 run_delete --confirm delete-pm-vm-cloud
 contains "$tmp/err" "pm-vm-home still has an Incus remote named pm-vm-cloud"
@@ -464,8 +673,7 @@ no_delete
 
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ipv4":["198.51.100.10"]}]}' \
-  FAKE_SSH_CLOUD=fail \
+FAKE_EXTRA_INSTANCES="$TAGGED_CLOUD" FAKE_SSH_CLOUD=fail \
   run_case "delete: the machine does not answer ssh" 0 run_delete --confirm delete-pm-vm-cloud
 contains "$tmp/err" "does not answer ssh, so it cannot be shown to be empty"
 contains "$tmp/err" "Allowing the delete because the machine may already be broken"
@@ -473,8 +681,7 @@ contains "$tmp/out" "now answers 404"
 
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ipv4":["198.51.100.10"]}]}' \
-  FAKE_SSH_CLOUD=hostkey \
+FAKE_EXTRA_INSTANCES="$TAGGED_CLOUD" FAKE_SSH_CLOUD=hostkey \
   run_case "delete: hermes refuses the host key" 1 run_delete --confirm delete-pm-vm-cloud
 contains "$tmp/err" "refuses pm-vm-cloud's host key, so the machine is up"
 contains "$tmp/err" "ssh-keygen -R pm-vm-cloud"
@@ -482,22 +689,167 @@ no_delete
 
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ipv4":["198.51.100.10"]}]}' \
+FAKE_EXTRA_INSTANCES="$TAGGED_CLOUD" \
   run_case "delete: --preflight-only" 0 run_delete --confirm delete-pm-vm-cloud --preflight-only
 contains "$tmp/out" "preflight OK; nothing was deleted"
 no_delete
 
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ipv4":["198.51.100.10"]}]}' \
+FAKE_EXTRA_INSTANCES="$TAGGED_CLOUD" \
   run_case "delete: a wrong confirm word" 2 run_delete --confirm create-pm-vm-cloud
 no_delete
 
 reset
 seed_known_hosts
-FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ipv4":["198.51.100.10"]}]}' \
+FAKE_EXTRA_INSTANCES="$TAGGED_CLOUD" \
   run_case "delete: the token file is missing" 1 run_delete --confirm delete-pm-vm-cloud --token-file "$tmp/no-such-token"
 contains "$tmp/err" "cannot read a Linode API token from"
 no_delete
+
+# ---------------------------------------------------------------------------------------
+# The real curl binary, against a local listener
+#
+# This is the test that was missing: the stub above is only as good as its own parser, so the
+# request is also sent by the real curl and read off a real socket. It catches what actually
+# happened in #651 -- a header that never left, or arrived glued to another one -- and the body
+# that only exists if data-binary was on its own line.
+# ---------------------------------------------------------------------------------------
+
+if ! command -v python3 >/dev/null 2>&1; then
+  fail "python3 is needed for the real-curl test and is not on PATH"
+fi
+
+cat > "$tmp/listener.py" <<'PY'
+import http.server, json, sys
+
+log_path, port_path = sys.argv[1], sys.argv[2]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def record(self, body):
+        with open(log_path, "a") as log:
+            log.write(json.dumps({
+                "method": self.command,
+                "path": self.path,
+                "headers": [[name, value] for name, value in self.headers.items()],
+                "body": body.decode("utf-8", "replace"),
+            }) + "\n")
+
+    def send(self, code, payload):
+        data = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.record(b"")
+        path = self.path.split("?")[0]
+        if path == "/v4/profile":
+            self.send(200, {"username": "fake"})
+        elif path == "/v4/linode/instances":
+            self.send(200, {"data": []})
+        elif path == "/v4/regions":
+            self.send(200, {"data": [{"id": "us-east", "label": "Newark, NJ"}]})
+        elif path == "/v4/linode/types":
+            self.send(200, {"data": [{"id": "g6-standard-1", "vcpus": 1, "memory": 2048,
+                                      "disk": 51200,
+                                      "price": {"hourly": 0.018, "monthly": 12}}]})
+        elif path.startswith("/v4/linode/instances/"):
+            self.send(200, {"id": 4242, "label": "pm-vm-cloud", "status": "running",
+                            "tags": ["philly-masters"], "ipv4": ["198.51.100.10"]})
+        else:
+            self.send(404, {"errors": [{"reason": "no such route"}]})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length)
+        self.record(body)
+        try:
+            request = json.loads(body)
+        except ValueError:
+            request = {}
+        self.send(200, {"id": 4242, "label": request.get("label"),
+                        "region": request.get("region"), "type": request.get("type"),
+                        "image": request.get("image"), "status": "provisioning",
+                        "tags": request.get("tags"), "ipv4": ["198.51.100.10"]})
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+with open(port_path, "w") as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
+PY
+
+rm -f "$tmp/requests.jsonl" "$tmp/port"
+python3 "$tmp/listener.py" "$tmp/requests.jsonl" "$tmp/port" &
+LISTENER_PID=$!
+i=0
+while [ ! -s "$tmp/port" ] && [ "$i" -lt 50 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+[ -s "$tmp/port" ] || fail "the local listener did not start"
+PORT=$(cat "$tmp/port")
+
+REAL_TOKEN="linode-real-curl-fake-token-9876543210"
+printf '%s\n' "$REAL_TOKEN" > "$tmp/real-token"
+chmod 600 "$tmp/real-token"
+
+( cd "$REPO" && \
+  NC="$tmp/bin/nc" TAILSCALE="$tmp/bin/tailscale" \
+  PUBKEY="$tmp/id_ed25519.pub" LINODE_API_BASE="http://127.0.0.1:$PORT" \
+  RUNNING_TIMEOUT=10 POLL_INTERVAL=1 \
+  "$SCRIPTS/create-cloud-host.sh" --token-file "$tmp/real-token" \
+    --confirm create-pm-vm-cloud ) > "$tmp/out" 2> "$tmp/err" \
+  || { sed 's/^/  out: /' "$tmp/out" >&2; sed 's/^/  err: /' "$tmp/err" >&2; fail "the real-curl create run failed"; }
+
+contains "$tmp/out" "created Linode id 4242"
+not_contains "$tmp/out" "$REAL_TOKEN"
+not_contains "$tmp/err" "$REAL_TOKEN"
+pass "real curl: a full create run succeeds against the local listener"
+
+jq -s '.' "$tmp/requests.jsonl" > "$tmp/requests.json"
+[ "$(jq 'length' "$tmp/requests.json")" -ge 5 ] || fail "real curl: the listener saw fewer requests than expected"
+
+# Every header name is one header name. A glued config line would have produced one header
+# called 'Content-Type\"header' and silently dropped the second one.
+jq -e '[.[].headers[][0] | test("^[A-Za-z0-9-]+$")] | all' "$tmp/requests.json" >/dev/null \
+  || { jq -r '.[].headers[][0]' "$tmp/requests.json" | sort -u >&2; fail "real curl: a header name holds more than one header"; }
+pass "real curl: every header name is a single header name"
+
+# X-Filter is its own header, with the filter in it, on the instance list request.
+jq -e --arg f '{"label":"pm-vm-cloud"}' \
+  '[.[] | select(.method == "GET" and (.path | startswith("/v4/linode/instances")))
+        | .headers[] | select(.[0] == "X-Filter") | .[1]] | . == [$f]' \
+  "$tmp/requests.json" >/dev/null \
+  || { jq -r '.[] | .method + " " + .path + " " + (.headers|tostring)' "$tmp/requests.json" >&2; fail "real curl: X-Filter did not arrive as its own header"; }
+pass "real curl: X-Filter arrives as its own header, with the label in it"
+
+# Authorization and Content-Type, separately, on every request.
+jq -e --arg a "Bearer $REAL_TOKEN" \
+  '[.[] | .headers[] | select(.[0] == "Authorization") | .[1]] | length > 0 and all(. == $a)' \
+  "$tmp/requests.json" >/dev/null || fail "real curl: Authorization did not arrive as its own header"
+jq -e '[.[] | .headers[] | select(.[0] == "Content-Type") | .[1]] | length > 0 and all(. == "application/json")' \
+  "$tmp/requests.json" >/dev/null || fail "real curl: Content-Type did not arrive as its own header"
+pass "real curl: Authorization and Content-Type arrive as their own headers"
+
+# The POST body arrived, as JSON, with what the request was supposed to carry.
+jq -e '[.[] | select(.method == "POST") | .body | fromjson
+        | select(.label == "pm-vm-cloud" and .region == "us-east" and .type == "g6-standard-1"
+                 and .image == "linode/debian12" and .tags == ["philly-masters"]
+                 and .booted == true and ((.root_pass // "") | length) >= 12)] | length == 1' \
+  "$tmp/requests.json" >/dev/null \
+  || { jq -r '.[] | select(.method == "POST") | .body' "$tmp/requests.json" >&2; fail "real curl: the POST body did not arrive as the expected JSON"; }
+pass "real curl: the POST body arrives as the expected JSON"
+
+kill "$LISTENER_PID" 2>/dev/null || true
+wait "$LISTENER_PID" 2>/dev/null || true
+LISTENER_PID=""
 
 printf '\nAll create/delete cloud host tests passed.\n'
