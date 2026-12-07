@@ -1054,6 +1054,16 @@ in
     group = "users";
     mode = "0400";
   };
+  # The Linode Personal Access Token, scoped to Linodes Read/Write only and with an expiry, so
+  # the most it can do is create and delete machines. scripts/phillymasters/create-cloud-host.sh
+  # and delete-cloud-host.sh read it as /run/secrets/linode-api-token and never put it on a
+  # command line. No unit consumes it, so there is nothing to restart on rotation: the scripts
+  # read the file each time they run.
+  sops.secrets."linode-api-token" = {
+    owner = "hermes";
+    group = "users";
+    mode = "0400";
+  };
   # Contains OPENCODE_SERVER_PASSWORD=<value>; read by systemd as an
   # EnvironmentFile, never embedded in Nix or the store.
   sops.secrets."opencode-server-env" = {
