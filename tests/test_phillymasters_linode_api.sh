@@ -135,7 +135,15 @@ done
 last=${!#}
 case "$host" in
   pm-vm-cloud)
-    [ "${FAKE_SSH_CLOUD:-ok}" = ok ] || exit 255
+    case "${FAKE_SSH_CLOUD:-ok}" in
+      ok) ;;
+      hostkey)
+        printf '%s\n' "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@" \
+          "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @" >&2
+        exit 255
+        ;;
+      *) exit 255 ;;
+    esac
     if [ "$last" = true ]; then exit 0; fi
     script=$(cat)
     case "$script" in
@@ -462,6 +470,15 @@ FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ip
 contains "$tmp/err" "does not answer ssh, so it cannot be shown to be empty"
 contains "$tmp/err" "Allowing the delete because the machine may already be broken"
 contains "$tmp/out" "now answers 404"
+
+reset
+seed_known_hosts
+FAKE_LIST_BODY='{"data":[{"id":4242,"label":"pm-vm-cloud","status":"running","ipv4":["198.51.100.10"]}]}' \
+  FAKE_SSH_CLOUD=hostkey \
+  run_case "delete: hermes refuses the host key" 1 run_delete --confirm delete-pm-vm-cloud
+contains "$tmp/err" "refuses pm-vm-cloud's host key, so the machine is up"
+contains "$tmp/err" "ssh-keygen -R pm-vm-cloud"
+no_delete
 
 reset
 seed_known_hosts

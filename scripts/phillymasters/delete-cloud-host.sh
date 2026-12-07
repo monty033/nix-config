@@ -208,11 +208,12 @@ fi
 # Refuse unless retired. The pool's data would go with the machine, and the control host's
 # remote would keep addressing an address that no longer answers.
 if [ "$INSTANCE_ID" != "" ]; then
-  # The machine may already be broken: that is a reason to delete it, so an unreachable host
-  # is a warning and not a failure. What it costs is the one proof this script wanted.
-  if ! "$SSH" "${SSH_OPTS[@]}" root@"$LABEL" true >/dev/null 2>&1; then
-    warn "$LABEL does not answer ssh, so it cannot be shown to be empty. Allowing the delete because the machine may already be broken -- but if the pool might still be on it, stop and move it home first: scripts/phillymasters/move-pool.sh --to home --confirm pm-vm-cloud-to-pm-vm-home"
-  else
+  # The machine may already be broken: that is a reason to delete it, so a host that cannot be
+  # reached at all is a warning and not a failure. What that costs is the one proof this script
+  # wanted, and the warning says so. A host key hermes refuses is not that case: ssh reached a
+  # key, so the machine is up, and a refusal there would be deleting a machine nobody looked at.
+  probe=""
+  if probe=$("$SSH" "${SSH_OPTS[@]}" root@"$LABEL" true 2>&1); then
     if ! cloud_instances=$("$SSH" "${SSH_OPTS[@]}" "root@$LABEL" bash -s <<'R'
 incus list --format csv | cut -d, -f1
 R
@@ -223,6 +224,15 @@ R
     else
       ok "no Incus instances on $LABEL"
     fi
+  else
+    case "$probe" in
+      *"Host key verification failed"*|*"REMOTE HOST IDENTIFICATION HAS CHANGED"*)
+        bad "hermes refuses $LABEL's host key, so the machine is up but cannot be shown to be empty; a stale known_hosts entry is the usual cause. Remove it (ssh-keygen -R $LABEL) and run this again. Nothing was deleted"
+        ;;
+      *)
+        warn "$LABEL does not answer ssh, so it cannot be shown to be empty. Allowing the delete because the machine may already be broken -- but if the pool might still be on it, stop and move it home first: scripts/phillymasters/move-pool.sh --to home --confirm pm-vm-cloud-to-pm-vm-home"
+        ;;
+    esac
   fi
 
   if ! remotes=$(on_control <<'R'
