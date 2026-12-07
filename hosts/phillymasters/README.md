@@ -98,8 +98,9 @@ behind.
 The tailnet check is a refusal, not a warning: a tailnet name is handed out once, so while any
 record called `pm-vm-cloud` exists the new machine joins as `pm-vm-cloud-1` and the remote
 below, which is added by name, points at a name it does not answer to. Retire the old machine
-with `retire-cloud-host.sh` (below) before installing, and allow Tailscale its half hour or so
-afterwards to drop an ephemeral record.
+with `retire-cloud-host.sh` (below) before installing, and allow Tailscale time afterwards to drop
+an ephemeral record: 18–35 minutes once, 57–79 minutes once, so an hour or more is possible. If you
+need the name sooner, remove the machine under **Machines** in the Tailscale admin console.
 
 The trust step is why a reinstall needs this script and not only the provider's panel: a new
 machine has a new Incus certificate and a new tailnet address, and the remote `pm-vm-home` already
@@ -134,8 +135,9 @@ scripts/phillymasters/move-pool.sh --to home --confirm pm-vm-cloud-to-pm-vm-home
 ```
 
 `--confirm` must name the move exactly as `<source>-to-<target>`; a wrong or missing word stops it
-before a byte is copied. `--container` defaults to `phillymasters` and exists for the throwaway
-`moveprobe`. `--precopy-only` copies and refreshes, then stops, leaving the site up on the source.
+before a byte is copied. `--container` defaults to `phillymasters` and exists for a rehearsal
+container on the same profile, such as the retired `moveprobe`. `--precopy-only` copies and
+refreshes, then stops, leaving the site up on the source.
 `--health-url` is optional; when given, it is polled for HTTP 200 for two minutes after the target
 starts. It is safe to re-run: a stopped copy from an earlier pre-copy is refreshed, not copied again.
 
@@ -171,9 +173,10 @@ a new address. Unix commands reach the two hosts as `root@<host>`; root's login 
 so the script feeds a bash script over stdin rather than depending on the login shell.
 
 Measured on a rehearsal with the 1.8 GB `moveprobe`, both directions, Incus 7.0.2: first copy
-24–65 s, refresh while running 11–22 s, stop ~2.5 s, final refresh 6–12 s, start under 1 s, and
-downtime (stop to SSH answering on the target) 21–36 s. A run that reuses an existing pre-copy skips
-the first copy, so only one refresh runs before the stop.
+24–75 s, refresh while running 9–22 s, stop 2.3–2.8 s, final refresh 5–12 s, start under 1 s, and
+downtime (stop to SSH answering on the target) 20–36 s. A run that reuses an existing pre-copy
+skips the first copy, so only one refresh runs before the stop. The individual runs are in the
+`moveprobe` tests below.
 
 The container's identity travels inside it (tailnet state, SSH host keys, files), so the address and
 the key are the same after the move and nothing outside the container needs changing. Backblaze and
@@ -199,30 +202,165 @@ Linode can be deleted. That remote points at an address that is about to disappe
 commands would hang on it.
 
 There is no logout step, and it is not an omission. `pm-vm-cloud` is an ephemeral tailnet node, so
-Tailscale removes its record by itself once the machine is gone, typically about half an hour
-later. Until it does, the name is still taken: a tailnet name is handed out once, so a record
-called `pm-vm-cloud` makes the next install join as `pm-vm-cloud-1`, and `install-cloud-host.sh`
-refuses to install at all (its remote is added by name). That refusal is the guard, not this
-script: a reinstall inside the window waits for the record to go, or removes it in the Tailscale
-admin console (Machines). The record lives on the tailnet, not on the Linode, so the Linode can be
-deleted straight after step 2.
+Tailscale removes its record by itself once the machine is gone, at 18–35 minutes once and 57–79
+minutes once, so it can take an hour or more. Until it does, the name is still taken: a tailnet
+name is handed out once, so a record called `pm-vm-cloud` makes the next install join as
+`pm-vm-cloud-1`, and `install-cloud-host.sh` refuses to install at all (its remote is added by
+name). That refusal is the guard, not this script: a reinstall inside the window waits for the
+record to go, or removes it in the Tailscale admin console (Machines), which is the dependable way
+if you need the name sooner. The record lives on the tailnet, not on the Linode, so the Linode can
+be deleted straight after step 2.
 
 `--preflight-only` runs the read-only checks and changes nothing. The script exits 0 when the
 machine is retired, 1 when something failed, 2 on a usage error.
 
-## Rehearsal, before the pool ever moves
+## The `moveprobe` tests
 
-With a throwaway container (`moveprobe`) on the same profiles, joined to the tailnet:
+`moveprobe` was a throwaway NixOS system container that stood in for the pool while the move was
+worked out. It was never the pool: no app, no Litestream, nothing writing to Backblaze. Every
+rehearsal timed above ran on it, and it was deleted on 2026-12-06. This is the record of what it
+proved; the sections above are corrected where the record disagreed.
 
-- pm-vm-home → pm-vm-cloud → pm-vm-home, timing each step;
-- after each move: same tailnet address, same SSH host key, a file written before the move is
-  still there;
-- `--refresh` from a running container works as step 2 assumes;
-- with the pool: once to pm-vm-cloud and back, before the ~26 February dress rehearsal.
+### What it was
+
+Built outside this repo, from the pool container's parts minus the pool:
+
+- `hosts/common` and NixOS's LXC-container profile (`virtualisation/lxc-container.nix`), the same
+  pair `hosts/phillymasters/phillymasters` imports;
+- `extra-services.tailscale` with `lxc = true` and the normal auth key, so it joined the tailnet
+  as an ordinary node;
+- hostname `moveprobe`, written by NixOS itself, so a copy under another Incus name still
+  answered to `moveprobe`;
+- auto-upgrade off, for the same reason the pool turns it off;
+- one iptables `raw`-table PREROUTING rule copied from `common/pool.nix`'s front-door pattern:
+  drop tailnet traffic to tcp/3999 except from one address. A port of its own, so nothing else
+  depended on the result.
+
+It did not import `common/pool.nix`, so nothing in it could touch the database or Backblaze.
+
+### Rebuilding it
+
+1. Write a configuration outside the repo that imports `hosts/common` and the LXC-container
+   profile, sets `networking.hostName = "moveprobe"`, `extra-services.tailscale.lxc = true` and
+   `extra-services.auto-upgrade.enable = lib.mkForce false`, and adds the tcp/3999 `raw` rule.
+2. Build the image and import it, as in step 1 of the cutover above:
+   ```
+   nix build --out-link mp-metadata .#nixosConfigurations.moveprobe.config.system.build.metadata
+   nix build --out-link mp-rootfs   .#nixosConfigurations.moveprobe.config.system.build.tarball
+   incus image import mp-metadata/tarball/*.tar.xz mp-rootfs/tarball/*.tar.xz --alias moveprobe-base
+   ```
+   Metadata plus root tarball came to about 311 MB.
+3. `incus init moveprobe-base moveprobe --profile default --profile pool`.
+4. Push `/etc/sops/age/keys.txt` in before the first start (`incus file push`), as the cutover
+   does, so it comes up on the tailnet with the normal auth key.
+5. Start it and check it is `moveprobe` on the tailnet at the address you expect.
+
+### Deleting it
+
+**Its record is not ephemeral, so deleting the container is not enough.** It joined the tailnet
+with the normal auth key, so the name stays taken after the machine is gone. Delete it in this
+order:
+
+1. Log it out of Tailscale with `incus exec moveprobe -- tailscale logout`. Run that from the
+   Incus host, not over SSH into the container: the logout tears down the interface it would be
+   answered on, which is the hang `retire-cloud-host.sh` hit and dropped for exactly this reason.
+   This expires the node's key. It does not remove the machine record: the delete on 2026-12-06
+   left the node on the tailnet, with its name still taken, after the container was gone.
+2. Shred the age key: `incus exec moveprobe -- shred -u /etc/sops/age/keys.txt`, so no copy of it
+   leaves with the storage.
+3. `incus delete moveprobe`.
+4. Remove the machine under **Machines** in the Tailscale admin console. This is a required step,
+   not a check: without it the record outlives the container and holds the name, so the next
+   install joins as `moveprobe-1` (see "Retiring the cloud host" above).
+
+### Same host, `pm-vm-home`
+
+`incus copy` to a second name and back, with the container running throughout. The copy kept the
+tailnet address, the SSH host key (hermes connected with strict checking both times) and the
+lines in a marker file — including lines written after the first copy, which is what step 2 of a
+move depends on: `--refresh` of a running container works.
+
+The `pool.nix`-style `raw` rule works inside an Incus container on an nftables host. The
+protected port is dropped silently (a timeout, not a refusal), an unprotected one is refused at
+once, and both still held after two moves.
+
+| Step | Time |
+| --- | --- |
+| first copy | 35.4 s |
+| refresh while running | 9.7 s |
+| stop | 2.3 s |
+| final refresh after stop | 6.9 s |
+| delete | 3.4 s |
+| start | 0.2 s |
+
+Downtime was about 23 s, from the stop until Tailscale was up on the target.
+
+### Across hosts, home → cloud → home, by hand
+
+A plain `incus copy` of a running container fails: Incus tries a stateful CRIU copy, which fails on
+the nested UTS namespace. `--stateless` works, and the consistent copy is the final refresh after
+the stop — the same reason `move-pool.sh` passes `--stateless` everywhere.
+
+Trust is needed in one direction only: `pm-vm-home` has a remote for `pm-vm-cloud`, and the cloud
+has none for home, so both directions run from home.
+
+| Step | home → cloud | cloud → home |
+| --- | --- | --- |
+| first copy | 64.3 s | 29.5 s |
+| refresh while running | 19.3 s | 10.9 s |
+| stop | 2.3 s | 2.8 s |
+| final refresh after stop | 11.7 s | 6.0 s |
+| delete | 4.0 s | 6.6 s |
+| start | 0.6 s | 0.3 s |
+| downtime (stop → SSH) | 36.2 s | 33.3 s |
+
+Every check passed in both directions: the same tailnet address, the same host key, the marker
+lines, the `raw` rule, and exactly one copy running.
+
+### `move-pool.sh`
+
+- Refusals: wrong confirm word, missing container, wrong source host — all stopped before a byte
+  was copied.
+- `--precopy-only` with the site still up.
+- Full round trips, twice: downtimes 27.1 s and 20.6 s, then 26.6 s and 20.7 s.
+- Forced rollback (`MOVE_POOL_FORCE_VERIFY_FAIL=1`): the source came back and answered SSH, and
+  the target was left STOPPED for inspection.
+- `--health-url` not exercised here, because `moveprobe` served no HTTP.
+
+### End to end on a fresh Linode
+
+`install-cloud-host.sh` from #649 on a 2 GB Linode in Newark: 4 min 09 s in total — `nixos-anywhere`
+143 s, SSH after the reboot 82 s, age key 1 s, activation and tailnet 11 s, trust 2 s, verify 11/11
+PASS. Then a move-pool round trip:
+
+| Step | home → cloud | cloud → home |
+| --- | --- | --- |
+| first copy | 74.7 s | 24.5 s |
+| refresh while running | 14.7 s | 9.4 s |
+| final refresh after stop | 10.2 s | 5.2 s |
+| downtime (stop → SSH) | 24.2 s | 19.6 s |
+
+About 11–12 s of each downtime is the container booting until SSH answers.
+
+### What the tests changed
+
+Each of these is now the behaviour described under "Installing the cloud host" and "Retiring the
+cloud host":
+
+- an ephemeral Tailscale record lingers after its machine is deleted (18–35 minutes once, 57–79
+  minutes once, so an hour or more is possible), so the install preflight refuses while any
+  `pm-vm-cloud` record exists, instead of joining as `pm-vm-cloud-1`;
+- the preflight ignores a stale host key for a rebuilt Linode at a known address, rather than
+  treating the machine as down;
+- logging out over a tailnet SSH session hangs, because the logout cuts its own connection, so
+  the retire script does not log out at all and lets the ephemeral record expire;
+- `incus exec` in a piped `ssh … bash -s` script eats the script's stdin, so the scripts pass
+  `--disable-stdin`.
 
 ## Still to verify
 
-- Tailscale keeps its address when its state directory is moved and the old node is gone (expected:
-  the identity is the state).
-- A NixOS container's own firewall (`pool.nix` uses iptables `raw` rules) inside an Incus host that
-  runs nftables: both are kernel netfilter; to be checked on the first container.
+- A move of the real pool container, with the app and Litestream running. Everything above used
+  `moveprobe`; the pool adds the database being written during the pre-copy and Litestream
+  catching up afterwards.
+- `--health-url` through bifrost, against a copy that serves HTTP.
+- The retire script, as trimmed (no logout), on a real node.
