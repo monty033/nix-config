@@ -56,6 +56,11 @@ SSH=${SSH:-ssh}
 TAILSCALE=${TAILSCALE:-tailscale}
 
 LABEL=pm-vm-cloud
+# The tag create-cloud-host.sh puts on the machine it rents. A label can be set by anyone with
+# access to the account and a server's label filter is only a request; the tag is the second
+# half of "this is the pool's machine", and together they keep bifrost -- or anything else on
+# the account -- out of reach of this script.
+TAG=philly-masters
 EXPECT_CONFIRM=delete-pm-vm-cloud
 
 TOKEN_FILE=/run/secrets/linode-api-token
@@ -175,33 +180,56 @@ fi
 INSTANCE_ID=""
 INSTANCE_IPV4=""
 INSTANCE_STATUS=""
+INSTANCE_JSON=""
 if [ "$API_OK" = 1 ]; then
   if ! api GET "/v4/linode/instances?page_size=500" "" '{"label":"pm-vm-cloud"}'; then
     bad "could not list Linodes at $API_BASE; nothing was deleted"
   elif [ "$API_STATUS" != 200 ]; then
     bad "GET /v4/linode/instances answered HTTP $API_STATUS; nothing was deleted"
   else
+    # The server was asked for one label, and its answer is not taken on trust. A row with
+    # another label means the filter was not applied (or never sent), so this list is the whole
+    # account: on the first real read-only test that was exactly the failure, and this script
+    # read bifrost, the production Caddy front, as the machine to delete. A mismatched row
+    # therefore stops everything before any name, address or id is kept.
+    foreign=$(label_mismatches "$LABEL")
     found=$(json '.data | length' 2>/dev/null) || found=""
-    case "$found" in
-      0)
-        bad "there is no Linode labelled $LABEL, so there is nothing to delete. If it was already removed in the Linode panel, this is the answer to expect"
-        ;;
-      ''|*[!0-9]*)
-        bad "the instance list came back in a shape this script cannot read; nothing was deleted"
-        ;;
-      1)
-        INSTANCE_ID=$(json '.data[0].id' 2>/dev/null) || INSTANCE_ID=""
-        INSTANCE_IPV4=$(json '.data[0].ipv4[0] // empty' 2>/dev/null) || INSTANCE_IPV4=""
-        INSTANCE_STATUS=$(json '.data[0].status' 2>/dev/null) || INSTANCE_STATUS=""
-        case "$INSTANCE_ID" in
-          ''|*[!0-9]*) bad "the one Linode labelled $LABEL has no readable id; nothing was deleted" ;;
-          *) ok "found one Linode labelled $LABEL: id $INSTANCE_ID, ${INSTANCE_STATUS:-unknown status}${INSTANCE_IPV4:+, $INSTANCE_IPV4}" ;;
-        esac
-        ;;
-      *)
-        bad "$found Linodes are labelled $LABEL (ids $(json '[.data[].id] | join(", ")' 2>/dev/null)); refusing to guess which one is the pool's. Delete the extras in the Linode panel, then run this again. Nothing was deleted"
-        ;;
-    esac
+    if [ -n "$foreign" ]; then
+      bad "the API returned Linode(s) that do not carry the label $LABEL ($(printf '%s' "$foreign" | tr '\n' ' ')), so its label filter was not applied. Refusing: at least one of those is somebody else's machine. Nothing was deleted"
+    else
+      case "$found" in
+        0)
+          bad "there is no Linode labelled $LABEL, so there is nothing to delete. If it was already removed in the Linode panel, this is the answer to expect"
+          ;;
+        ''|*[!0-9]*)
+          bad "the instance list came back in a shape this script cannot read; nothing was deleted"
+          ;;
+        1)
+          INSTANCE_ID=$(json '.data[0].id' 2>/dev/null) || INSTANCE_ID=""
+          INSTANCE_IPV4=$(json '.data[0].ipv4[0] // empty' 2>/dev/null) || INSTANCE_IPV4=""
+          INSTANCE_STATUS=$(json '.data[0].status' 2>/dev/null) || INSTANCE_STATUS=""
+          INSTANCE_JSON=$(printf '%s' "$API_BODY" | "$JQ" -c '.data[0]' 2>/dev/null) || INSTANCE_JSON=""
+          case "$INSTANCE_ID" in
+            ''|*[!0-9]*)
+              bad "the one Linode labelled $LABEL has no readable id; nothing was deleted"
+              ;;
+            *)
+              if json_has_tag "$INSTANCE_JSON" "$TAG"; then
+                ok "found one Linode labelled $LABEL with the $TAG tag: id $INSTANCE_ID, ${INSTANCE_STATUS:-unknown status}${INSTANCE_IPV4:+, $INSTANCE_IPV4}"
+              else
+                # Other machines in this account carry no such tag, and their label is not this
+                # script's to trust: without the tag there is no proof this is the rented one.
+                bad "the one Linode labelled $LABEL does not carry the $TAG tag that create-cloud-host.sh sets, so it is not the machine this script rented. Nothing was deleted"
+                INSTANCE_ID=""
+              fi
+              ;;
+          esac
+          ;;
+        *)
+          bad "$found Linodes are labelled $LABEL (ids $(json '[.data[].id] | join(", ")' 2>/dev/null)); refusing to guess which one is the pool's. Delete the extras in the Linode panel, then run this again. Nothing was deleted"
+          ;;
+      esac
+    fi
   fi
 fi
 
@@ -268,14 +296,45 @@ fi
 
 phase_begin "Deleting Linode $INSTANCE_ID"
 
-if ! api DELETE "/v4/linode/instances/$INSTANCE_ID"; then
-  die "the delete request did not complete; the Linode may still exist and bill hourly. Check https://cloud.linode.com, and run this again if it is there"
+# One more read of the same id, immediately before the delete, with the label and the tag
+# checked again. The preflight's list is a snapshot taken minutes ago and the filter is still
+# only the server's word; this is the last moment a machine that changed under this script can
+# be spared. The id read here is also the id deleted below.
+SKIP_DELETE=0
+if ! api GET "/v4/linode/instances/$INSTANCE_ID"; then
+  die "could not re-read the instance before deleting it; the Linode may still exist and bill hourly. Check https://cloud.linode.com"
 fi
 case "$API_STATUS" in
-  200|204) ok "the API accepted the delete" ;;
-  404) warn "the API answered 404: the Linode was already gone" ;;
-  *) die "the API answered HTTP $API_STATUS to the delete; the Linode may still exist and bill hourly. Check https://cloud.linode.com before running this again" ;;
+  404)
+    ok "the instance is already gone (404); there is nothing left to delete"
+    SKIP_DELETE=1
+    ;;
+  200)
+    now_label=$(json '.label' 2>/dev/null) || now_label=""
+    INSTANCE_IPV4=$(json '.ipv4[0] // empty' 2>/dev/null) || INSTANCE_IPV4=""
+    if [ "$now_label" != "$LABEL" ]; then
+      die "instance id $INSTANCE_ID is labelled '$now_label' now, not $LABEL; refusing to delete a machine that changed under this script. Nothing was deleted"
+    fi
+    if ! json_has_tag "$API_BODY" "$TAG"; then
+      die "instance id $INSTANCE_ID no longer carries the $TAG tag; refusing to delete a machine this script cannot identify as the pool's. Nothing was deleted"
+    fi
+    ok "still id $INSTANCE_ID, labelled $LABEL with the $TAG tag"
+    ;;
+  *)
+    die "re-reading the instance answered HTTP $API_STATUS; nothing was deleted"
+    ;;
 esac
+
+if [ "$SKIP_DELETE" = 0 ]; then
+  if ! api DELETE "/v4/linode/instances/$INSTANCE_ID"; then
+    die "the delete request did not complete; the Linode may still exist and bill hourly. Check https://cloud.linode.com, and run this again if it is there"
+  fi
+  case "$API_STATUS" in
+    200|204) ok "the API accepted the delete" ;;
+    404) warn "the API answered 404: the Linode was already gone" ;;
+    *) die "the API answered HTTP $API_STATUS to the delete; the Linode may still exist and bill hourly. Check https://cloud.linode.com before running this again" ;;
+  esac
+fi
 
 # The API's answer to the delete is not the end: the instance is listed until the provider has
 # taken it away. 404 is the only answer that means it is gone, and it is what is polled for.

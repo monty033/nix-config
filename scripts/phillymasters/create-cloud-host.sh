@@ -196,19 +196,29 @@ if [ "$API_OK" = 1 ]; then
   elif [ "$API_STATUS" != 200 ]; then
     bad "GET /v4/linode/instances answered HTTP $API_STATUS; cannot tell whether a pm-vm-cloud exists, so nothing is created"
   else
+    # The server was asked for one label, and its answer is not taken on trust: if a row with
+    # another label comes back, the filter was not applied (or not sent) and this list is the
+    # account, not the pool's machines. bifrost lives in this account; a create that read the
+    # whole account would refuse for the wrong reason, and the same mistake in delete would
+    # pick somebody else's machine. So a mismatched row stops everything, and says so.
+    foreign=$(label_mismatches "$LABEL")
     existing=$(json '.data | length' 2>/dev/null) || existing=""
-    case "$existing" in
-      0)
-        ok "no Linode is labelled $LABEL"
-        ;;
-      ''|*[!0-9]*)
-        bad "the instance list came back in a shape this script cannot read; refusing to create a second machine"
-        ;;
-      *)
-        # The ids are worth printing: the one to delete is the one the operator recognises.
-        bad "a Linode labelled $LABEL already exists (id $(json '.data[0].id' 2>/dev/null), $(json '.data[0].status' 2>/dev/null)); nothing was created. Use it, or delete it first with delete-cloud-host.sh"
-        ;;
-    esac
+    if [ -n "$foreign" ]; then
+      bad "the API returned Linode(s) that do not carry the label $LABEL ($(printf '%s' "$foreign" | tr '\n' ' ')), so its label filter was not applied. Nothing was created: this script will not guess which machine is the pool's"
+    else
+      case "$existing" in
+        0)
+          ok "no Linode is labelled $LABEL, and nothing else came back"
+          ;;
+        ''|*[!0-9]*)
+          bad "the instance list came back in a shape this script cannot read; refusing to create a second machine"
+          ;;
+        *)
+          # The ids are worth printing: the one to delete is the one the operator recognises.
+          bad "a Linode labelled $LABEL already exists (id $(json '.data[0].id' 2>/dev/null), $(json '.data[0].status' 2>/dev/null)); nothing was created. Use it, or delete it first with delete-cloud-host.sh"
+          ;;
+      esac
+    fi
   fi
 fi
 
@@ -320,6 +330,20 @@ if [ "$PREFLIGHT_ONLY" = 1 ]; then
   exit 0
 fi
 
+# created_note is printed by every failure from here on: the machine exists, and what matters
+# is that it keeps billing until somebody deletes it.
+created_note() {
+  printf '   the Linode exists: id %s%s, and it bills hourly until it is deleted.\n' \
+    "$INSTANCE_ID" "${INSTANCE_IPV4:+, $INSTANCE_IPV4}"
+  printf '   delete it with: scripts/phillymasters/delete-cloud-host.sh --confirm delete-pm-vm-cloud\n'
+}
+die_created() {
+  printf '\ncreate-cloud-host: %s\n' "$*" >&2
+  created_note >&2
+  printf '   phase stopped after %ss\n' "$((SECONDS - PHASE_T0))" >&2
+  exit 1
+}
+
 # ---------------------------------------------------------------------------------------
 # Phase 2: create. From here a machine exists and bills hourly, whatever happens next.
 # ---------------------------------------------------------------------------------------
@@ -353,22 +377,21 @@ INSTANCE_ID=$(json '.id' 2>/dev/null) || INSTANCE_ID=""
 case "$INSTANCE_ID" in
   ''|*[!0-9]*) die "the create request was accepted but its answer had no instance id. Check https://cloud.linode.com: a Linode labelled $LABEL may exist and bill hourly; delete it with delete-cloud-host.sh if so" ;;
 esac
+INSTANCE_IPV4=$(json '.ipv4[0] // empty' 2>/dev/null) || INSTANCE_IPV4=""
+
+# The created instance is checked against the request, exactly as the preflight checks the
+# list: the answer is the only description of what now exists, and a body that was dropped or a
+# request that landed elsewhere must not go on to be installed as the pool's machine.
+mismatch=""
+[ "$(json '.label' 2>/dev/null)" = "$LABEL" ] || mismatch="$mismatch label=$(json '.label' 2>/dev/null)"
+[ "$(json '.region' 2>/dev/null)" = "$REGION" ] || mismatch="$mismatch region=$(json '.region' 2>/dev/null)"
+[ "$(json '.type' 2>/dev/null)" = "$TYPE" ] || mismatch="$mismatch type=$(json '.type' 2>/dev/null)"
+[ "$(json '.image' 2>/dev/null)" = "$IMAGE" ] || mismatch="$mismatch image=$(json '.image' 2>/dev/null)"
+if [ -n "$mismatch" ]; then
+  die_created "the API answered the create with an instance that does not match the request:$mismatch (wanted label=$LABEL region=$REGION type=$TYPE image=$IMAGE). It may not be the machine that was asked for; check the account before installing anything on it"
+fi
 ok "created Linode id $INSTANCE_ID (label $LABEL, $REGION, $TYPE), booting"
 phase_end
-
-# created_note is printed by every failure from here on: the machine exists, and what matters
-# is that it keeps billing until somebody deletes it.
-created_note() {
-  printf '   the Linode exists: id %s%s, and it bills hourly until it is deleted.\n' \
-    "$INSTANCE_ID" "${INSTANCE_IPV4:+, $INSTANCE_IPV4}"
-  printf '   delete it with: scripts/phillymasters/delete-cloud-host.sh --confirm delete-pm-vm-cloud\n'
-}
-die_created() {
-  printf '\ncreate-cloud-host: %s\n' "$*" >&2
-  created_note >&2
-  printf '   phase stopped after %ss\n' "$((SECONDS - PHASE_T0))" >&2
-  exit 1
-}
 
 # ---------------------------------------------------------------------------------------
 # Phase 3: wait. Provisioning is the provider's, from here: poll the instance until it is
