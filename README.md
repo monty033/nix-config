@@ -91,9 +91,23 @@ everything except `scout` and `worker`, so the delegation tool stays but its men
 is those two and a call naming anything else is refused; the worker has
 `task = "deny"` and therefore no delegation tool at all, which means a worker does
 its own discovery instead of passing it on; the scout has `edit`, `shell`,
-`execute`, `task`, `question` and `webfetch` denied, so it works through read,
-glob, grep, skill and websearch — and that search does carry a query off the
-host, so the scout is not containment of what it reads either. The keyed
+`execute`, `task`, `question` and `websearch` denied, and `webfetch` scoped to one
+URL prefix — `http://192.168.86.137:8080/search*` allowed, every other URL denied
+— so it works through read, glob, grep, skill and one scoped fetch route: fetching
+SearXNG's JSON API, the same service the gateway already searches through. That
+instance is configured in this repo with `search.formats = [ "html" "json" ]`, so
+the endpoint answers JSON rather than depending on a default. `websearch` is
+denied because no provider this build ships can work headless here — a keyed
+provider with no key it can use set hung and never returned, and the review
+session that tried it had to be interrupted. Shell and execute are denied too,
+so this fetch is the scout's only way off the host. A redirect is matched
+against the same rules as the URL the agent passed, so an allowed prefix that
+302s to a denied host comes back denied. The scope limits where a delegated
+session can fetch, not what leaves the host: SearXNG forwards the query to
+upstream engines itself, and the local file `read` can reach is
+`/run/secrets/agent-env`, which holds API keys and tokens — so the scout is not
+containment of what it reads or repeats.
+The keyed
 object is what 2.4.4 enforces: it normalises into an ordered rule list (visible
 in `opencode debug config`), `"*"`
 sorts first, and the last matching rule wins, so the named allows must sort after
@@ -102,8 +116,14 @@ with `opencode debug config` on a config carrying both — so the two shapes are
 interchangeable and only one of them runs. `task` is the name 2.4.4 accepts for
 the delegation key; the enforced rule and the refusal say `subagent`, so a future
 version dropping the alias would silently stop applying it — re-check the refusal
-after any OpenCode upgrade. Per-agent instructions go in `instructions`; the older
-`prompt` key reaches the raw config echo but never the agent.
+after any OpenCode upgrade. Per-agent prompts go in `prompt`, which reaches the
+model as the agent's system prompt; text under `instructions` does not reach it on
+this provider — a scout asked whether its text mentioned SearXNG's address
+answered no, and yes once the same text sat under `prompt`, and that run then
+found and used the endpoint from its prompt alone. The orchestrator and worker
+still use `instructions`, so their text is probably dropped too — treat the
+orchestrator's and worker's prompts as unexercised until that is fixed, and
+changing what they see is its own change, not done here.
 
 These are tool restrictions, not a sandbox. The orchestrator is a planner: it has
 no edit tools and no shell beyond reading git, and no Code Mode, so a worker is
@@ -128,11 +148,12 @@ cover, so `execute` is denied on the orchestrator and the scout; the worker keep
 it, and that surface has not been evaluated here. Denying `execute` also removes
 the Goal plugin's `goal_*` tools, which are Code Mode tools in this config, so a
 goal does not belong on an orchestrator session. Scout's `read`
-is still a read; it has `webfetch` denied so it cannot post what it reads to a
-URL, but `websearch` is allowed because search is the job — a query does leave
-the host, so this is not containment of what the scout reads, and the
-orchestrator can reach that same outbound search through the scout it delegates
-to.
+is still a read; its `webfetch` is scoped to the SearXNG search prefix and its
+`websearch` is denied because no provider is configured. Scoping the URL does not
+stop the query from leaving: SearXNG forwards it upstream, and with `read` on the
+runtime env still available, a delegated search is a way to put a value from that
+file into a query string — the same credential hole named above, one hop longer,
+which is why it is stated here rather than left implied by "the scout has search".
 
 The service PATH adds `bash`, `git`, `ripgrep`, `jq` and `nodejs` on top of what
 NixOS already provides (coreutils, findutils, grep, sed), because without them a

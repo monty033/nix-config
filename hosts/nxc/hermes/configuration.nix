@@ -30,6 +30,11 @@ let
   opencode-v2 = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-v2;
   opencode-claude = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-claude;
   opencode-goal-plugin = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-goal-plugin;
+  # SearXNG on the LAN answers its JSON API without a key: the gateway already
+  # searches through it, and it is the one scoped fetch route the OpenCode scout
+  # is given. The literal address rather than the public name: the request to
+  # SearXNG is made inside the LAN, and SearXNG forwards the query upstream.
+  searxngBaseUrl = "http://192.168.86.137:8080";
   opencode-api = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-api;
   # Antigravity CLI (`agy`), the successor to Gemini CLI for individual Google
   # AI accounts. This puts the binary on the host profile and on the agent
@@ -50,10 +55,12 @@ let
   # accepts build or plan, so the team cannot be started through it yet.
   #
   # Things about this schema that are easy to get wrong on 2.4.4:
-  #  - per-agent instructions live in `instructions`. The older `prompt` key is
-  #    kept in the raw config echo but, as the 2.4.4 config reader is written,
-  #    never reaches the agent's request body. This config uses `instructions`; if
-  #    an orchestrator ever ignores a rule written there, suspect this first.
+  #  - per-agent prompts: `prompt` becomes the agent's system prompt on 2.4.4.
+  #    Text under `instructions` does not reach the model on this provider — the
+  #    scout's did not until it moved to `prompt`. The orchestrator and worker
+  #    still write `instructions`, so their text is probably dropped too; that is
+  #    its own change, kept out of this one, and worth checking before trusting
+  #    what they say they were told.
   #  - restrictions belong under `permission`, keyed by tool name, with a `"*"`
   #    entry as the fallback and named entries as exceptions. The keyed object is
   #    what becomes the agent's enforced rule list (visible as `permissions` in
@@ -86,8 +93,9 @@ let
   # cannot do so without deliberately working around the allowlist, which is the
   # failure this is here to stop. Worker keeps full shell: it is the one that
   # builds and tests. Scout has no shell either; it works through read, glob,
-  # grep, skill and websearch, and that search can carry what it reads off the
-  # machine, so scout is not containment either.
+  # grep and skill, plus one scoped fetch route to SearXNG's search endpoint, and
+  # that fetch forwards the query to upstream engines, so scout is not containment
+  # either.
   #
   # Known hole, not fixed here: the service passes OPENCODE_SERVER_PASSWORD into
   # the environment and writes it to `/run/secrets/opencode-server-env`, so the
@@ -96,7 +104,9 @@ let
   # server's own API and opens a `build` session, which has the edit tools — and
   # the orchestrator can ask the worker to do that. With Code Mode, shell,
   # webfetch and websearch all denied, the orchestrator has no route to spend the
-  # credential itself; delegation is a route it does have. A credential an
+  # credential itself; delegation is a route it does have, and a delegated search
+  # is the cheapest one: whatever the orchestrator puts in the query string, the
+  # scout fetches to SearXNG, which forwards it upstream. A credential an
   # ordinary child cannot read is the fix; separate change.
   opencode-server-config = pkgs.writeText "opencode-server-config.json" (builtins.toJSON {
     plugins = [
@@ -213,27 +223,53 @@ let
         description = "Read-only discovery: finds code, config and facts, changes nothing";
         mode = "subagent";
         model = "claude-code/claude-haiku-5-5";
-        instructions = ''
+        # `prompt`, not `instructions`: on 2.4.4 this provider drops text written
+        # under `instructions` — a scout asked whether its text mentioned that
+        # address answered no, and yes once the same text sat under `prompt`, which
+        # the run then acted on. What the text below must therefore be able to do is
+        # reach the model, so it lives in `prompt`.
+        prompt = ''
           You answer one question about the repository or the system, read-only.
 
-          You have read, glob, grep, skill and websearch. You have no shell, no
-          editor, no code mode, no webfetch and no ability to delegate. Quote the
-          paths and line numbers you based the answer on, and say plainly when
-          something is not there instead of guessing.
+          You have read, glob, grep, skill and webfetch. You have no shell, no
+          editor, no code mode, no websearch and no ability to delegate.
+          `webfetch` takes one kind of URL here: the search endpoint below. Any
+          other URL is denied, so do not try to open a page you were handed.
+
+          To search, fetch:
+          ${searxngBaseUrl}/search?q=<query>&format=json
+          URL-encode the query, spaces as `+`. The reply is JSON: read `title`,
+          `url` and `content` from the entries under `results`. One query is
+          usually enough; reword it only when the results are off-topic. Quote
+          the URLs you used, and say plainly that the fetch failed rather than
+          inventing results. Quote paths and line numbers for what you read on
+          the host, and say plainly when something is not there.
         '';
-        # No shell, no Code Mode, no delegation, no outbound fetch: this agent's
-        # job is local discovery. `websearch` stays allowed because search is part
-        # of that job, and a query does carry text off the machine, so this is not
-        # containment of what the scout reads — it only cannot post a body to a
-        # URL it chooses. `read` is still a read: a file the service user can open,
-        # this agent can open too.
+        # No shell, no Code Mode and no delegation: local discovery plus one fetch
+        # route. `webfetch` is scoped to SearXNG's search endpoint for two
+        # separate reasons that meet here: that instance needs no key and is
+        # already the gateway's search route, and its `search.formats` enables
+        # `json`, so the endpoint the scout is told to use actually answers (see
+        # `hosts/nxc/searxng/configuration.nix`). `websearch` is denied on its own
+        # grounds: with no provider key it can use set, a call hung and never
+        # returned — the review session that tried it had to be interrupted.
+        #
+        # Scope is a URL prefix, everything else denied, and a redirect is matched
+        # against the same rules — a 302 from the allowed prefix to a denied host
+        # comes back denied, while a 200 on it returns its body. None of this is
+        # containment of what leaves the host: SearXNG forwards the query to
+        # upstream engines itself.
         permission = {
           edit = "deny";
           shell = "deny";
           execute = "deny";
           task = "deny";
           question = "deny";
-          webfetch = "deny";
+          webfetch = {
+            "*" = "deny";
+            "${searxngBaseUrl}/search*" = "allow";
+          };
+          websearch = "deny";
         };
       };
     };
@@ -1160,7 +1196,7 @@ in
       API_SERVER_ENABLED = "true";
       API_SERVER_HOST = "0.0.0.0";
       API_SERVER_PORT = "8642";
-      SEARXNG_BASE_URL = "http://192.168.86.137:8080";
+      SEARXNG_BASE_URL = searxngBaseUrl;
       TELEGRAM_ALLOWED_USERS = "748642877";
       TELEGRAM_HOME_CHANNEL = "748642877";
       # Keep Mnemosyne data under the Hermes state directory, not ~/.mnemosyne
