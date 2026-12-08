@@ -104,6 +104,14 @@ in
     environment.NIX_SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
     startLimitBurst = 10;
     startLimitIntervalSec = 120;
+    serviceConfig = {
+      # The CI gate peaked at 3.62 GiB (3,882,901,504 bytes) after its Gradle
+      # runs were split; MemoryHigh leaves about a quarter more headroom for
+      # variance before throttling, and MemoryMax caps a runaway runner at 5G
+      # so Forgejo and the kernel keep the rest of the 8 GB host.
+      MemoryHigh = "4.5G";
+      MemoryMax = "5G";
+    };
   };
 
   sops.secrets."forgejo-runner-token" = {
