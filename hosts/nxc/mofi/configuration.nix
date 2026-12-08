@@ -10,11 +10,11 @@
 let
   # Bump deliberately, with the tests for that commit green: the deployment
   # is the artifact, so the pin is the release.
-  mofiRev = "070f0274675dd8dee9b8c8e2c01db30f93763413";
+  mofiRev = "8fbd562f0d6d58ad64284880d2037cd0e2573dfb";
 
   mofiSrc = pkgs.fetchzip {
     url = "https://git.montycasa.net/patrick/mofi/archive/${mofiRev}.tar.gz";
-    sha256 = "sha256-bWDjenSPD/HARZ2NXOD1z8xQWtt9HSTYxY8V6rQJ8Ig=";
+    sha256 = "sha256-c5XcbMuH76kk6FJIP/Za6X/+d0iYNIARP7sk9069aY8=";
   };
 
   # Runtime dependencies come from the pinned nixpkgs, not from pip: the
