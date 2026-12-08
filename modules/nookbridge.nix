@@ -371,7 +371,13 @@ in {
           "nookbridge-settings:${settingsPath}"
         ];
         StateDirectory = "nookbridge";
-        StateDirectoryMode = "0750";
+        # 0700 matches what the daemon enforces: ensureStateDir chmods the
+        # state dir to 0700 on every open, `nookctl doctor` requires exactly
+        # 0700, and the upstream installer unit sets StateDirectoryMode=0700.
+        # A group-traversable state dir only makes start-up modes oscillate
+        # between systemd's value and the daemon's. Clients use
+        # /run/nookbridge, whose 0750 mode is unchanged.
+        StateDirectoryMode = "0700";
         RuntimeDirectory = "nookbridge";
         RuntimeDirectoryMode = "0750";
         ProtectSystem = "strict";

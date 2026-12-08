@@ -214,6 +214,11 @@ in
         group = "users";
       };
 
+      # Pre-create the state root with a deliberately different pre-start
+      # shape: mode 0750 (the unit's StateDirectoryMode=0700 is what the
+      # socket-boundary mode assertion reads) and the private group
+      # `nookbridge` rather than the unit's `nookbridge-clients`, so the drill
+      # proves systemd re-modes and re-owns the directory it was handed.
       systemd.tmpfiles.rules = [
         "d ${fixtureState} 0750 nookbridge nookbridge - -"
         "d /run/nookbridge 0750 nookbridge nookbridge-clients - -"
@@ -248,7 +253,7 @@ in
           ExecStart = nookdExec;
           LoadCredential = [ "nookbridge-db-key:${fixtureKeyPath}" ];
           StateDirectory = "nookbridge";
-          StateDirectoryMode = "0750";
+          StateDirectoryMode = "0700";
           RuntimeDirectory = "nookbridge";
           RuntimeDirectoryMode = "0750";
           UMask = "0007";
@@ -603,11 +608,11 @@ in
                   "s.connect('/run/nookbridge/nookbridge.sock')"
               )
           )
-          # Directory traversal for the client group is intentional (0750);
-          # the bundle members themselves are what must stay confidential.
+          # The state dir is 0700, matching the daemon's ensureStateDir and
+          # the unit's StateDirectoryMode; the bundle members are 0600.
           assert machine.succeed(
               "stat -c '%U %G %a' " + shlex.quote(STATE)
-          ).strip() == "nookbridge nookbridge-clients 750"
+          ).strip() == "nookbridge nookbridge-clients 700"
           for member in MEMBERS:
               member_path = shlex.quote(STATE + "/" + member)
               # A deleted member would make `cat` fail for the wrong reason, and
