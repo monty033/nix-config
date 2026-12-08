@@ -1,0 +1,6 @@
+id      = "opencode-go/beam-contributor"
+variant = "low"
+tiers   = { mechanical = 1 }
+free    = true
+checked = 2026-12-07
+why     = "renamed from beam-free on 2026-12-01; free on Go under contributor terms (training opt-in), so public repos only"
