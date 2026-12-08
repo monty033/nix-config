@@ -49,7 +49,7 @@
 #   1. nookd.service reaches `active (running)`.
 #   2. Service runs as `nookbridge:nookbridge-clients` (ExecMainUID/GID match
 #      the configured user/group).
-#   3. `/var/lib/nookbridge` is owned by `nookbridge:nookbridge` with mode 0750.
+#   3. `/var/lib/nookbridge` is owned by `nookbridge:nookbridge-clients` with mode 0750.
 #   4. `/run/nookbridge` exists with `nookbridge:nookbridge-clients` ownership
 #      and mode 0750.
 #   5. `/run/nookbridge/nookbridge.sock` is owned by
@@ -338,9 +338,11 @@ in
         group = "users";
       };
 
-      # Create the state and runtime dirs with the exact modes the
-      # production module installs via StateDirectoryMode /
-      # RuntimeDirectoryMode.
+      # Pre-create the state and runtime dirs with the mode the production
+      # module installs via StateDirectoryMode / RuntimeDirectoryMode. The
+      # state dir's group is deliberately the service user's own pre-start
+      # group here, so assertion 3 proves the unit's StateDirectory= and
+      # Group= re-own /var/lib/nookbridge to nookbridge-clients.
       systemd.tmpfiles.rules = [
         "d /var/lib/nookbridge 0750 nookbridge nookbridge - -"
         "d /run/nookbridge 0750 nookbridge nookbridge-clients - -"
