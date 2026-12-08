@@ -119,12 +119,12 @@
     # `package-lock.json` are unchanged between the two pins, so `npmDepsHash`
     # is unchanged and the package still builds.
     #
-    # One divergence to know about, which this pin does not require: the upstream
-    # non-Nix installer now renders `MemoryAccounting=yes` and `MemoryMax=4G` into
-    # the unit it writes (`scripts/install-systemd.sh`), on the reasoning that the
-    # worker is a second V8 heap inside the service. `modules/nookbridge.nix`
-    # renders the unit that runs here and sets no memory ceiling, so the shipped
-    # daemon is unbounded in memory as before.
+    # One upstream detail to know about, which this pin does not require: the
+    # upstream non-Nix installer now renders `MemoryAccounting=yes` and
+    # `MemoryMax=4G` into the unit it writes (`scripts/install-systemd.sh`), on
+    # the reasoning that the worker is a second V8 heap inside the service.
+    # `modules/nookbridge.nix` renders the unit that runs here and now sets
+    # `MemoryMax = "4G"` to match it.
     #
     # Earlier pin 654305e: the merge of NookBridge #300, where a note is no longer
     # refused whole because one block has no Markdown spelling: the codec is
@@ -1014,6 +1014,8 @@
       test ${nixpkgs.lib.escapeShellArg (toString service.RestrictAddressFamilies)} = 'AF_UNIX AF_INET AF_INET6'
       test ${nixpkgs.lib.escapeShellArg service.StateDirectory} = nookbridge
       test ${nixpkgs.lib.escapeShellArg service.RuntimeDirectory} = nookbridge
+      test ${nixpkgs.lib.escapeShellArg (toString service.MemoryAccounting)} = 1
+      test ${nixpkgs.lib.escapeShellArg service.MemoryMax} = 4G
       test ${nixpkgs.lib.escapeShellArg cfg.sops.secrets."nookbridge-db-key".owner} = root
       test ${nixpkgs.lib.escapeShellArg cfg.sops.secrets."nookbridge-db-key".mode} = 0400
 
