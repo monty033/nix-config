@@ -1263,7 +1263,7 @@ in
     # reads. Pin the release version so version-gated plugins (homeassistant
     # requires >=0.21.5) load. Keep this in sync with the nix-hermes-agent
     # pin in flake.nix.
-    package = pkgs.hermes-agent.override { version = "0.23.3"; };
+    package = pkgs.hermes-agent.override { version = "1.0.0"; };
     addToSystemPackages = true;
     extraDependencyGroups = [ "messaging" "anthropic" "voice" ];
 
@@ -1747,10 +1747,10 @@ in
 
       # The schema marker is Nix-owned, so activation cannot rewind the file to
       # an older version and re-trigger migrations on every rebuild. The
-      # disposable migration lab ran the 0.22.6 chain (33 -> 52) against a copy
-      # of the live config: 19 steps, zero new keys, and the only semantic
-      # change was this stamp — every other diff line was YAML re-serialization.
-      _config_version = 52;
+      # disposable migration lab ran the 1.0.0 chain (52 -> 57) against a copy
+      # of the live config: zero new keys, and the only semantic change was this
+      # stamp.
+      _config_version = 57;
 
       # Persist delivery obligations before platform sends; this is a durable
       # reliability boundary, not a one-off runtime default.
