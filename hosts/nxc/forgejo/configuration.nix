@@ -63,6 +63,13 @@ in
       "ubuntu-latest:docker://node:18-bullseye"
       "nixos:host"
     ];
+    # The runner's own job timeout (runner.timeout), down from the 3h default.
+    # A hung CI job held the only runner for 3 hours on 2026-12-07. 100m sits
+    # above every job's own timeout-minutes (the longest is 90, roux-sports'
+    # release build), so a job that sets one is still stopped by its workflow
+    # first; a job that sets none is now cut off at 100m instead of 3h. The
+    # longest successful job in the last 30 days took 25 minutes.
+    settings.runner.timeout = "100m";
     hostPackages = with pkgs; [
       bash
       binutils
