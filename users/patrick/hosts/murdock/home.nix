@@ -7,23 +7,81 @@ let
   };
   opencode-v2 = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-v2;
   opencode-goal-plugin = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-goal-plugin;
+  # Antigravity CLI (`agy`), Google's terminal coding agent. The flake exports
+  # it already instantiated with allowUnfree, so it can be consumed directly.
+  antigravity-cli = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli;
   # Logseq 2.x database version; nixpkgs' `logseq` is the older Markdown build.
   logseq-db = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.logseq-db;
-  # Connects the OpenCode TUI to the Hermes server over Tailscale. The
-  # password is read at run time from a sops-managed file, never from Nix.
-  opencode-hermes = pkgs.writeShellScriptBin "opencode-hermes" ''
-    set -eu
-    exec ${pkgs.systemd}/bin/systemd-run --user --same-dir --pty --wait --collect \
-      --property=EnvironmentFile=/run/secrets/opencode-server-env \
-      -- ${pkgs.runtimeShell} -c '
-        if [ -z "''${OPENCODE_SERVER_PASSWORD:-}" ]; then
-          printf "%s\n" "OpenCode server password missing or empty" >&2
-          exit 1
-        fi
-        export OPENCODE_PASSWORD="$OPENCODE_SERVER_PASSWORD"
-        exec "$@"
-      ' opencode-hermes ${opencode-v2}/bin/opencode --server http://hermes.skink-galaxy.ts.net:4096 "$@"
-  '';
+  # Connects the OpenCode TUI/CLI to the Hermes server over Tailscale. Matches
+  # Hermes' wrapper: opencode-v2 2.4.4 only honours `--server` after the deepest
+  # subcommand, so placing it at the root silently falls back to a local server.
+  # Password is read at run time from Patrick's 0400 sops secret, never from Nix.
+  opencode-hermes = pkgs.writeShellApplication {
+    name = "opencode-hermes";
+    runtimeInputs = [ pkgs.gnused ];
+    text = ''
+      url="http://hermes.skink-galaxy.ts.net:4096"
+      env_file="/run/secrets/opencode-server-env"
+      oc="${opencode-v2}/bin/opencode"
+
+      if [ ! -r "$env_file" ]; then
+        echo "opencode-hermes: cannot read $env_file" >&2
+        exit 1
+      fi
+      OPENCODE_PASSWORD="$(sed -n 's/^OPENCODE_SERVER_PASSWORD=//p' "$env_file")"
+      if [ -z "$OPENCODE_PASSWORD" ]; then
+        echo "opencode-hermes: the server password is empty" >&2
+        exit 1
+      fi
+      export OPENCODE_PASSWORD
+
+      case "''${1:-}" in
+        "")
+          exec "$oc" --server "$url"
+          ;;
+        -*)
+          case "$1" in
+            -c|--continue|-s|--session|--prompt|--auto|-h|--help|-v|--version)
+              exec "$oc" --server "$url" "$@"
+              ;;
+          esac
+          echo "opencode-hermes: put flags after the subcommand, e.g. 'session list --format json'" >&2
+          exit 2
+          ;;
+        service|serve|pair|acp|mcp|plugin|upgrade|update|uninstall|debug)
+          echo "opencode-hermes: '$1' is a local command and takes no --server; run it without the wrapper" >&2
+          exit 2
+          ;;
+        session|auth)
+          if [ "$#" -lt 2 ]; then
+            echo "opencode-hermes: '$1' needs a subcommand, e.g. '$1 list'" >&2
+            exit 2
+          fi
+          if [ "''${2#-}" != "$2" ]; then
+            echo "opencode-hermes: put flags after the subcommand, e.g. '$1 list --format json'" >&2
+            exit 2
+          fi
+          group=$1 sub=$2
+          shift 2
+          exec "$oc" "$group" "$sub" --server "$url" "$@"
+          ;;
+        *)
+          if [ "$#" -eq 1 ]; then
+            case "$1" in
+              */*)
+                if [ -d "$1" ]; then
+                  exec "$oc" --server "$url" "$1"
+                fi
+                ;;
+            esac
+          fi
+          cmd=$1
+          shift
+          exec "$oc" "$cmd" --server "$url" "$@"
+          ;;
+      esac
+    '';
+  };
   # Hermes Desktop as a remote-only client of the dashboard on the Hermes host.
   # This installs the pinned package directly instead of enabling
   # programs.hermes-agent or services.hermes-agent, so this Nix config enables no
@@ -46,11 +104,6 @@ in
 {
   imports = [ ../../common/home.nix ];
 
-  xdg.configFile."discoverrc".text = ''
-    [Global]
-    UseUnattendedUpdates=true
-  '';
-
   home.packages = with pkgs; [
     kdePackages.kate
     google-chrome
@@ -60,6 +113,8 @@ in
     logseq-db
     nixos-generators
     pkgs-unstable.code-cursor
+    pkgs-unstable.antigravity-ide
+    antigravity-cli
     pkgs-unstable.claude-code
     pkgs-unstable.nodejs_22
     pkgs-unstable.codex
@@ -162,7 +217,7 @@ in
   programs.vscodium = {
     enable = true;
     package = pkgs-unstable.vscodium;
-    profiles.default.extensions = with pkgs.vscode-extensions; [
+    profiles.default.extensions = with pkgs-unstable.vscode-extensions; [
       jnoortheen.nix-ide
       redhat.ansible
       redhat.vscode-yaml

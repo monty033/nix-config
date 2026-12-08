@@ -57,40 +57,32 @@
     chmod 644 /root/justfile
   '';
 
-  # Cachix auth token — mounted from sops secrets and templated into
-  # /root/.config/cachix/cachix.dhall at activation time so cachix CLI
-  # works out-of-the-box. Root-owned since not every host has a
-  # 'patrick' user (e.g. LXCs running dedicated services).
+  # Cachix auth token — rendered via sops.templates in tmpfs (/run/secrets-rendered)
+  # and symlinked into /root/.config/cachix/cachix.dhall so the plaintext token
+  # never lands on persistent disk (or inside btrbk root snapshots).
   sops.secrets."cachix-auth-token" = {
     mode = "0600";
     owner = "root";
     group = "root";
   };
 
-  # Run as a systemd service (not activation script) so it executes AFTER
-  # sops-install-secrets mounts /run/secrets/cachix-auth-token. Avoids the
-  # race where the activation script fires before sops has populated the
-  # secret directory.
-  systemd.services.cachix-config = {
-    description = "Template Cachix auth token";
-    wantedBy = [ "multi-user.target" "sops-install-secrets.service" ];
-    after = [ "sops-install-secrets.service" ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      User = "root";
-    };
-    script = ''
-      mkdir -p /root/.config/cachix
-      cat > /root/.config/cachix/cachix.dhall <<EOF
-{ authToken = "$(cat ${config.sops.secrets."cachix-auth-token".path})"
-, hostname = "https://cachix.org"
-, binaryCaches = [] : List { name : Text, secretKey : Text }
-}
-EOF
-      chmod 0600 /root/.config/cachix/cachix.dhall
+  sops.templates."cachix.dhall" = {
+    content = ''
+      { authToken = "${config.sops.placeholder."cachix-auth-token"}"
+      , hostname = "https://cachix.org"
+      , binaryCaches = [] : List { name : Text, secretKey : Text }
+      }
     '';
+    mode = "0600";
+    owner = "root";
+    group = "root";
   };
+
+  systemd.tmpfiles.rules = [
+    "d /root/.config 0700 root root -"
+    "d /root/.config/cachix 0700 root root -"
+    "L+ /root/.config/cachix/cachix.dhall - - - - ${config.sops.templates."cachix.dhall".path}"
+  ];
 
   # Automatic Garbage Collection
   programs.nh = {

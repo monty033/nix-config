@@ -73,7 +73,7 @@
                     "/nix" = {
                       mountpoint = "/nix";
                       mountOptions = [
-                        "compress=zstd:1"
+                        "compress=zstd"
                         "noatime"
                         "space_cache=v2"
                       ];
@@ -108,11 +108,9 @@
   };
 
   boot.initrd.luks.devices."cryptroot" = {
-    allowDiscards = true;
-    bypassWorkqueues = true;
-
-    # TPM2 unlock — enroll after first boot with:
-    # sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 /dev/nvme0n1p2
+    # allowDiscards and bypassWorkqueues are inherited from disko's luks.settings above.
+    # TPM2 unlock with PIN (until Secure Boot / lanzaboote is set up) — enroll with:
+    # sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=0+7 --tpm2-with-pin=yes /dev/nvme0n1p2
     crypttabExtraOpts = [
       "tpm2-device=auto"
       "tpm2-pcrs=0+7"

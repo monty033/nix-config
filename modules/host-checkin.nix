@@ -32,6 +32,7 @@ let
   # Script that sends this host's status to bifrost (for remote hosts)
   checkinScriptRemote = pkgs.writeShellScript "host-checkin-remote" ''
     set -euo pipefail
+    export PATH="/run/current-system/sw/bin:${pkgs.coreutils}/bin:$PATH"
 
     HOSTNAME=$(${pkgs.nettools}/bin/hostname)
     TIMESTAMP=$(${pkgs.coreutils}/bin/date -Iseconds)
@@ -40,8 +41,8 @@ let
 
     # Collect container information (podman or docker)
     CONTAINER_INFO="[]"
-    if command -v ${pkgs.podman}/bin/podman &> /dev/null; then
-      CONTAINER_INFO=$(${pkgs.podman}/bin/podman ps --format json 2>/dev/null | ${pkgs.jq}/bin/jq -c '
+    if command -v podman &> /dev/null; then
+      CONTAINER_INFO=$(podman ps --format json 2>/dev/null | ${pkgs.jq}/bin/jq -c '
         [.[] | select(.Image != null) |
         select(.Image | test("postgres|mysql|mariadb|mongodb|redis|cassandra|elasticsearch"; "i") | not) |
         {
@@ -57,7 +58,7 @@ let
         TEMP_INFO="[]"
         for container in $(echo "$CONTAINER_INFO" | ${pkgs.jq}/bin/jq -c '.[]'); do
           img_name=$(echo "$container" | ${pkgs.jq}/bin/jq -r '.image_name')
-          repo_digest=$(${pkgs.podman}/bin/podman image inspect "$img_name" 2>/dev/null | \
+          repo_digest=$(podman image inspect "$img_name" 2>/dev/null | \
             ${pkgs.jq}/bin/jq -r '.[0].RepoDigests[0] // ""' 2>/dev/null | cut -d'@' -f2 || echo "")
           TEMP_INFO=$(echo "$TEMP_INFO" | ${pkgs.jq}/bin/jq --argjson container "$container" --arg digest "$repo_digest" \
             '. += [$container + {repo_digest: $digest}]')
@@ -115,6 +116,7 @@ let
   # Script that writes status locally (for central host)
   checkinScriptLocal = pkgs.writeShellScript "host-checkin-local" ''
     set -euo pipefail
+    export PATH="/run/current-system/sw/bin:${pkgs.coreutils}/bin:$PATH"
 
     HOSTNAME=$(${pkgs.nettools}/bin/hostname)
     TIMESTAMP=$(${pkgs.coreutils}/bin/date -Iseconds)
@@ -123,8 +125,8 @@ let
 
     # Collect container information (podman or docker)
     CONTAINER_INFO="[]"
-    if command -v ${pkgs.podman}/bin/podman &> /dev/null; then
-      CONTAINER_INFO=$(${pkgs.podman}/bin/podman ps --format json 2>/dev/null | ${pkgs.jq}/bin/jq -c '
+    if command -v podman &> /dev/null; then
+      CONTAINER_INFO=$(podman ps --format json 2>/dev/null | ${pkgs.jq}/bin/jq -c '
         [.[] | select(.Image != null) |
         select(.Image | test("postgres|mysql|mariadb|mongodb|redis|cassandra|elasticsearch"; "i") | not) |
         {
@@ -140,7 +142,7 @@ let
         TEMP_INFO="[]"
         for container in $(echo "$CONTAINER_INFO" | ${pkgs.jq}/bin/jq -c '.[]'); do
           img_name=$(echo "$container" | ${pkgs.jq}/bin/jq -r '.image_name')
-          repo_digest=$(${pkgs.podman}/bin/podman image inspect "$img_name" 2>/dev/null | \
+          repo_digest=$(podman image inspect "$img_name" 2>/dev/null | \
             ${pkgs.jq}/bin/jq -r '.[0].RepoDigests[0] // ""' 2>/dev/null | cut -d'@' -f2 || echo "")
           TEMP_INFO=$(echo "$TEMP_INFO" | ${pkgs.jq}/bin/jq --argjson container "$container" --arg digest "$repo_digest" \
             '. += [$container + {repo_digest: $digest}]')

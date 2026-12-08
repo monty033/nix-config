@@ -104,6 +104,20 @@ in {
         be handed to its local router instead of the tailnet.
       '';
     };
+    roaming = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        For mobile hosts (laptops) that leave the home LAN.
+
+        Adds `suppress_prefixlength 0` to the localSubnets policy rules so the
+        main table is only preferred when a more-specific route (such as a
+        directly connected home LAN /24) exists. Away from home, the foreign
+        network's 0.0.0.0/0 default route is skipped and traffic to localSubnets
+        falls through to Tailscale's table 52 instead of leaking to the local
+        router.
+      '';
+    };
   };
 
   imports = [
@@ -312,8 +326,8 @@ in {
         script = ''
           ${clearLocalRules}
           ${concatStringsSep "\n" (imap0 (i: subnet: ''
-            ${pkgs.iproute2}/bin/ip rule add to ${escapeShellArg subnet} lookup main pref ${toString (5000 + i)}
-            echo "routed ${subnet} through the main table"
+            ${pkgs.iproute2}/bin/ip rule add to ${escapeShellArg subnet} lookup main${optionalString cfg.roaming " suppress_prefixlength 0"} pref ${toString (5000 + i)}
+            echo "routed ${subnet} through the main table${optionalString cfg.roaming " (suppress_prefixlength 0)"}"
           '') cfg.localSubnets)}
         '';
         # Runs when the unit is stopped, including on a switch that removes it,

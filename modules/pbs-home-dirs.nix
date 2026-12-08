@@ -10,6 +10,7 @@ with lib; let
   exclusionsList = lib.splitString "\n" (builtins.readFile exclusionsFile);
   # Filter out empty lines and comments
   exclusions = lib.filter (line: line != "" && !(lib.hasPrefix "#" line)) exclusionsList;
+  pxarExcludeFile = pkgs.writeText "home-pxarexclude" (lib.concatStringsSep "\n" exclusions + "\n");
 in {
   options.extra-services.pbs-home-dirs.enable = mkEnableOption "enable pbc-home-dirs config";
 
@@ -137,8 +138,8 @@ in {
     # Create Backup of all Home directories
     systemd.services.proxmox-backup-homes = {
       description = "Proxmox Backup Home Directories";
-      wants = [ "network-online.target" "sops-nix.service" ];
-      after = [ "network-online.target" "sops-nix.service" ];
+      wants = [ "network-online.target" "sops-install-secrets.service" ];
+      after = [ "network-online.target" "sops-install-secrets.service" ];
       requires = [ "network-online.target" ];  # Fail if network not available
       # Prevent service from running during nixos-rebuild switch
       restartIfChanged = false;
@@ -152,8 +153,8 @@ in {
         User = "root";
         Restart = "on-failure";
         RestartSec = "5min";
+        TimeoutStartSec = "2h";
         ExecStart = "${pkgs.writeShellScript "proxmox-backup-homes" ''
-          #!${pkgs.bash}/bin/bash
           set -euo pipefail  # Exit on any error, undefined variable, or pipe failure
 
           # Ensure we have access to ALL required utilities including proxmox-backup-client
@@ -180,7 +181,7 @@ in {
           log_message "Debug - PBS_FINGERPRINT: $PBS_FINGERPRINT"
 
           # Debug: Check if proxmox-backup-client is available
-          log_message "Debug - proxmox-backup-client location: $(which proxmox-backup-client || echo 'NOT FOUND')"
+          log_message "Debug - proxmox-backup-client location: $(command -v proxmox-backup-client || echo 'NOT FOUND')"
           log_message "Debug - PATH: $PATH"
 
           # Check connectivity - extract just the IP address
@@ -196,31 +197,27 @@ in {
           log_message "Testing PBS authentication"
           log_message "Debug - Running: proxmox-backup-client list --repository $PBS_REPOSITORY"
 
-          # Test authentication with simpler logic
+          # Test authentication with proper error handling under set -e
           log_message "Running authentication test..."
-          proxmox-backup-client list --repository "$PBS_REPOSITORY" > /tmp/pbs_auth_test.out 2>&1
-          AUTH_EXIT_CODE=$?
-
-          if [ $AUTH_EXIT_CODE -eq 0 ]; then
+          AUTH_OUT="$(mktemp)"
+          trap 'rm -f "$AUTH_OUT"' EXIT
+          if proxmox-backup-client list --repository "$PBS_REPOSITORY" > "$AUTH_OUT" 2>&1; then
               log_message "Authentication test passed"
-              BACKUP_COUNT=$(cat /tmp/pbs_auth_test.out | wc -l)
+              BACKUP_COUNT=$(wc -l < "$AUTH_OUT")
               log_message "Available backups found: $BACKUP_COUNT lines"
           else
+              AUTH_EXIT_CODE=$?
               log_message "ERROR: PBS authentication failed with exit code $AUTH_EXIT_CODE"
               log_message "Error output:"
-              cat /tmp/pbs_auth_test.out | tee -a "$LOG_FILE"
+              tee -a "$LOG_FILE" < "$AUTH_OUT"
               log_message "Repository used: $PBS_REPOSITORY"
               log_message "Fingerprint: $PBS_FINGERPRINT"
-              rm -f /tmp/pbs_auth_test.out
               exit 1
           fi
-          rm -f /tmp/pbs_auth_test.out
 
           # Create .pxarexclude file in /home with exclusion patterns
           log_message "Creating exclusion file /home/.pxarexclude"
-          cat > /home/.pxarexclude <<-'EOF'
-          ${lib.concatStringsSep "\n          " exclusions}
-          EOF
+          install -m 0644 "${pxarExcludeFile}" /home/.pxarexclude
           log_message "Exclusion file created with ${toString (builtins.length exclusions)} patterns"
 
           # Backup home directories
