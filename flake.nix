@@ -1013,7 +1013,9 @@
       test ${nixpkgs.lib.escapeShellArg service.Group} = nookbridge-clients
       test ${nixpkgs.lib.escapeShellArg (toString service.RestrictAddressFamilies)} = 'AF_UNIX AF_INET AF_INET6'
       test ${nixpkgs.lib.escapeShellArg service.StateDirectory} = nookbridge
+      test ${nixpkgs.lib.escapeShellArg service.StateDirectoryMode} = 0700
       test ${nixpkgs.lib.escapeShellArg service.RuntimeDirectory} = nookbridge
+      test ${nixpkgs.lib.escapeShellArg service.RuntimeDirectoryMode} = 0750
       test ${nixpkgs.lib.escapeShellArg (toString service.MemoryAccounting)} = 1
       test ${nixpkgs.lib.escapeShellArg service.MemoryMax} = 4G
       test ${nixpkgs.lib.escapeShellArg cfg.sops.secrets."nookbridge-db-key".owner} = root

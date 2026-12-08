@@ -49,7 +49,8 @@
 #   1. nookd.service reaches `active (running)`.
 #   2. Service runs as `nookbridge:nookbridge-clients` (ExecMainUID/GID match
 #      the configured user/group).
-#   3. `/var/lib/nookbridge` is owned by `nookbridge:nookbridge-clients` with mode 0750.
+#   3. `/var/lib/nookbridge` is owned by `nookbridge:nookbridge-clients` with
+#      mode 0700.
 #   4. `/run/nookbridge` exists with `nookbridge:nookbridge-clients` ownership
 #      and mode 0750.
 #   5. `/run/nookbridge/nookbridge.sock` is owned by
@@ -57,9 +58,9 @@
 #   6. `/run/secrets/nookbridge-db-key` is owned by `root:root` with mode 0400.
 #   7. A `nookbridge-clients` member (`hermes`) can connect to the socket.
 #   8. A user NOT in `nookbridge-clients` (`outsider`) cannot connect.
-#   9. `hermes` cannot read `/var/lib/nookbridge/service-state` (the state-file's
-#      0600 mode keeps its contents confidential even though the containing
-#      directory is group-traversable for `nookbridge-clients`).
+#   9. `hermes` cannot read `/var/lib/nookbridge/service-state` (the state
+#      directory's 0700 mode and the state-file's 0600 mode both keep its
+#      contents confidential).
 #  10. `hermes` cannot read `/run/secrets/nookbridge-db-key`.
 #  11. The built nookbridge package output directory on `/run/current-system`
 #      is free of the runtime-generated secret bytes.
@@ -100,8 +101,8 @@ let
         pass
     # Drop a non-secret state marker into the state dir as the service
     # user so isolation subtests can prove that socket clients in
-    # `nookbridge-clients` cannot read state CONTENTS, even though the
-    # containing directory is group-traversable for `nookbridge-clients`.
+    # `nookbridge-clients` cannot read state CONTENTS: the state dir is
+    # 0700 and the marker itself is 0600.
     state_path = "/var/lib/nookbridge/service-state"
     with open(state_path, "wb") as state_fh:
         state_fh.write(b"state")
@@ -338,11 +339,13 @@ in
         group = "users";
       };
 
-      # Pre-create the state and runtime dirs with the mode the production
-      # module installs via StateDirectoryMode / RuntimeDirectoryMode. The
-      # state dir's group is deliberately the service user's own pre-start
-      # group here, so assertion 3 proves the unit's StateDirectory= and
-      # Group= re-own /var/lib/nookbridge to nookbridge-clients.
+      # Pre-create the state and runtime dirs with modes that deliberately
+      # differ from the production module for the state dir, so assertion 3
+      # proves the unit's own directives: the state dir's pre-start group is
+      # the service user's own group and its pre-start mode is 0750, so only
+      # the unit's StateDirectory=, Group= and StateDirectoryMode= can make
+      # /var/lib/nookbridge 0700 and nookbridge:nookbridge-clients. The
+      # runtime dir's mode matches RuntimeDirectoryMode for readability.
       systemd.tmpfiles.rules = [
         "d /var/lib/nookbridge 0750 nookbridge nookbridge - -"
         "d /run/nookbridge 0750 nookbridge nookbridge-clients - -"
@@ -392,7 +395,7 @@ in
           ExecStart = "${runtimeStub}";
           LoadCredential = [ "nookbridge-db-key:/run/secrets/nookbridge-db-key" ];
           StateDirectory = "nookbridge";
-          StateDirectoryMode = "0750";
+          StateDirectoryMode = "0700";
           RuntimeDirectory = "nookbridge";
           RuntimeDirectoryMode = "0750";
           UMask = "0007";
@@ -603,7 +606,7 @@ in
           ).strip().split()
           assert info[0] == "nookbridge", f"state owner {info[0]!r}"
           assert info[1] == "nookbridge-clients", f"state group {info[1]!r}"
-          assert info[2] == "750", f"state mode {info[2]!r}"
+          assert info[2] == "700", f"state mode {info[2]!r}"
 
       with subtest("/run/nookbridge ownership and mode"):
           info = machine.succeed(
@@ -656,6 +659,12 @@ in
           )
 
       with subtest("hermes cannot read service state"):
+          # The 0700 directory alone would deny this, so also pin the marker's
+          # own mode: a regression to a group-readable state file must fail
+          # here even though the directory still hides it.
+          assert machine.succeed(
+              "stat -c '%a' /var/lib/nookbridge/service-state"
+          ).strip() == "600"
           machine.fail(
               "runuser -u hermes -- cat /var/lib/nookbridge/service-state"
           )
