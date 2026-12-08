@@ -397,6 +397,13 @@ in {
         Restart = "on-failure";
         RestartSec = "5s";
         TimeoutStopSec = "15s";
+        # The projection worker is a second V8 heap inside this service. 4G
+        # matches the upstream installer's staging ceiling until #337 sizes the
+        # worker's resourceLimits. Until then, reaching it OOM-kills and restarts
+        # the whole service rather than failing one worker heap; that bound is
+        # the safer replacement for today's unbounded daemon.
+        MemoryAccounting = true;
+        MemoryMax = "4G";
       };
     };
 
