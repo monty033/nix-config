@@ -1058,6 +1058,10 @@ in
       # treatment: without this trigger the merge rewrites config.yaml while
       # the running gateway keeps the platform tables it started with.
       (builtins.toJSON config.services.hermes-agent.settings.platforms)
+      # The cron delivery options are read when a run is delivered, and the
+      # dashboard analytics flag is read by the dashboard process, so both
+      # blocks need the same restart treatment as the rest.
+      (builtins.toJSON config.services.hermes-agent.settings.cron)
       # The identity file is installed at activation, but the gateway must
       # restart to load its new instructions after a SOUL.md change.
       (builtins.hashString "sha256" config.services.hermes-agent.hermesHomeFiles."SOUL.md")
@@ -1073,7 +1077,11 @@ in
     # ExecStart, so switch-to-configuration already restarts the unit on that
     # comparison; declaring the script explicitly is belt-and-braces, so the
     # restart does not depend on the unit-file diff alone.
-    ++ [ hermes-dashboard-launch ];
+    ++ [ hermes-dashboard-launch ]
+    # The analytics panels come from settings.dashboard, which the dashboard
+    # process reads at startup: without this trigger the merge rewrites
+    # config.yaml while the running process keeps the panels it booted with.
+    ++ [ (builtins.toJSON config.services.hermes-agent.settings.dashboard) ];
   extra-services.obsidian-headless = {
     enable = true;
     # Run the sync daemon as the same Unix user that writes vault files
@@ -1461,6 +1469,11 @@ in
         max_spawn_depth = 1;
         max_iterations = 40;
         orchestrator_enabled = true;
+        # 1.0.0's opt-in: a child that dies mid-run resumes from its last
+        # recorded position instead of failing the whole task. The release's
+        # other defaults apply with it — a 48h resumable TTL and a 360-minute
+        # resume deadline.
+        auto_resume = true;
       };
 
       # MiniMax TTS on the global endpoint (api.minimax.io). The credential is
@@ -1723,6 +1736,10 @@ in
         "hermes-proton"
         "herald-push"
       ];
+      # Unattended plugin updates stay off: this set is built from pinned
+      # sources in the flake, so a plugin the agent fetched for itself would be
+      # a second, unpinned copy of something the build already provides.
+      plugins.auto_apply = false;
       # hermes-proton registers two toolsets: `proton_mail` (read) and
       # `proton_mail_write` (send, delete, upload, share, invite). Both are
       # enabled now that an account is signed in (see agent.disabled_toolsets,
@@ -1927,6 +1944,23 @@ in
       gateway = {
         media_delivery_allow_dirs = [ "${config.services.hermes-agent.stateDir}/.hermes/cron/output" ];
       };
+
+      # 1.0.0 cron delivery options. wrap_response off delivers the job's own
+      # text with no "Cronjob Response" header and no management footer.
+      # mirror_delivery makes an eligible delivery part of the target chat's
+      # transcript, so a reply continues with the brief in context. An explicit
+      # platform:chat_id target is not eligible without a per-job
+      # attach_to_session, so a job that should be continuable delivers to the
+      # platform's home channel instead.
+      cron = {
+        wrap_response = false;
+        mirror_delivery = true;
+      };
+
+      # Token and cost panels in the dashboard. The numbers are a lower-bound
+      # estimate — only successful main-agent responses are counted — which is
+      # why they ship hidden.
+      dashboard.show_token_analytics = true;
 
       # Per-platform prompt additions, for behaviour that belongs to one lane
       # rather than to the agent as a whole.
