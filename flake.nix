@@ -48,7 +48,62 @@
       inputs.home-manager.follows = "home-manager";
     };
 
-    # Pinned to NookBridge main at 0e1d9f5. The operator census
+    # Pinned to NookBridge main at b336962. The change an operator will feel is
+    # #359: the projection worker now runs with its own V8 heap limits — 256 MiB
+    # old generation, 32 MiB young generation and an 8 MiB stack — passed as
+    # `resourceLimits` when `nookd` creates it. Without them the worker inherited
+    # Node's ~4 GiB old-space default, larger than the service's own cgroup, so a
+    # runaway decode grew until the kernel OOM-killed the whole daemon. With them
+    # an over-large decode dies alone: the exit is recorded as the closed
+    # `projection.worker.exit` record with reason `heap`, the existing breaker
+    # counts it (three deaths inside a minute answer `unavailable` for thirty
+    # seconds), and `nookd` survives and keeps serving every other request. A
+    # read that offered a body and was routed to the dead worker answers
+    # `unavailable`; a read that made no offer still projects inline with a
+    # byte-identical result. These are staging values that #337/C6 re-measures.
+    # `modules/nookbridge.nix` keeps `MemoryMax = "4G"` on the unit; that ceiling
+    # is unchanged.
+    #
+    # The other behaviour change is #352: the decoder's readable-text retry is
+    # now per top-level block rather than per document. When a note validates
+    # only after readable `text` is dropped, only the blocks whose own byte cap
+    # the text reached are re-folded without it; every other block keeps the text
+    # it minted and the opaque-token ordinals do not move, so the read decode and
+    # the write decode still agree. A validation that still fails a document-wide
+    # bound falls back to the previous whole-document retry until C6 removes
+    # those bounds. For a note whose retry outcome changes, an edit preimage
+    # minted by the previous decoder fails closed
+    # (`context_references_mismatch`) until the note is re-read. The census
+    # behind owner decision 6 found no such note in 190: compared 187, equal 182,
+    # different 0, `retried` 0, failed-after-scan 5 (refused-both 5),
+    # scan-refused 3, so no note observed so far changes its Markdown.
+    #
+    # Four additions have no production caller; #354 and #356 also refactor
+    # existing production code byte-identically. #354 adds a fallback span
+    # scanner (`note-html-readonly-spans.ts`) and moves the fallback renderer's
+    # walk into one shared tokenizer loop; only tests import the scanner, and
+    # the review found the walk byte-identical. #356 adds a span-by-span fold
+    # (`decodeNoteDocumentNativeBySpan`) that only tests reach — the worker's
+    # chunked path uses the scan/fold pair — and makes the existing fold track
+    # the minted ordinal separately, which is byte-identical and is what the
+    # per-block retry reads.
+    # #357 adds a worker job protocol — `projectChunked`, scan and span jobs
+    # carrying only their own bytes — with no production caller, and `project` is
+    # byte-identical. #358 gives a chunked read its own deadline without counting
+    # it as a worker death; still no production caller. #353 names the service
+    # and state groups the installer actually sets (docs only), and #355 has
+    # `scripts/install-systemd.sh` create the state directory `0700` and the
+    # runtime directory `0750`, the modes the unit declares; nix-config runs the
+    # NixOS module rather than that installer, so it changes nothing here.
+    #
+    # `package.json` and `package-lock.json` are unchanged across the two pins,
+    # so `npmDepsHash` is unchanged and `packages/nookbridge.nix` needs no edit,
+    # and the range adds no new bin or entry file the package or checks name.
+    # The method set, the service-configuration schema, the read-policy
+    # allowlists, the socket permissions and the on-disk state are untouched;
+    # there is no migration.
+    #
+    # Earlier pin 0e1d9f5: The operator census
     # (`nookctl notes edit-census`) now also compares the chunked document
     # decode against the whole one and prints the result as `chunked-*` lines —
     # `span-tokens`, `compared`, `equal`, `different`, `whole-refused`,
@@ -508,7 +563,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=0e1d9f5eea1caed0b3c349d9a89cbe85c39c5166";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=b33696245e9f1353675840210bf86236e7f89f9b";
       flake = false;
     };
 
