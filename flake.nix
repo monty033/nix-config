@@ -48,7 +48,40 @@
       inputs.home-manager.follows = "home-manager";
     };
 
-    # Pinned to NookBridge main at b336962. The change an operator will feel is
+    # Pinned to NookBridge main at a7e260f. The change an operator will feel
+    # is #360: credential-free `nn://` note links now read back as Markdown
+    # links, `[text](nn://…)`. Before, the native decoder refused the whole
+    # note as `url_inert`, the read fell back to the read-only renderer, and
+    # that renderer dropped the target and kept only the text. Such a link
+    # can be written only through the versioned note-document Markdown
+    # format. Still refused: legacy flat-Markdown links, images,
+    # credentialed `nn://` links, other schemes, and `nn://` as an `src`.
+    # A corpus note that already holds an `nn://` link therefore switches
+    # from `serializer_fallback` to a strict read (`strict`, or
+    # `strict_with_preserved_blocks` when the note also has preserved
+    # blocks), where the `nn://` link was the note's only native refusal;
+    # a note that also holds another `url_inert` link (`tel:`, `#fragment`,
+    # or a relative link) stays `serializer_fallback`. Its read-back
+    # Markdown changes: the link target now appears where only the link
+    # text did before. An edit built from a read taken before the switch,
+    # of a note that holds an `nn://` link, was text-only. Submitted after
+    # the switch, such a stale body is accepted on the versioned and legacy
+    # paths and the stored `nn://` target is silently dropped (the link
+    # text remains). This is new with #360: before the switch such
+    # submissions were refused or kept the stored content unchanged.
+    # `expectedRevision` does not catch it, because the revision token
+    # (id + dateEdited) does not change across a deploy and `notes.update`
+    # carries no content hash. The reference check binds opaque tokens,
+    # not link marks. Re-read a note after the switch before editing it.
+    #
+    # `package.json` and `package-lock.json` are unchanged across the two
+    # pins, so `npmDepsHash` is unchanged and `packages/nookbridge.nix`
+    # needs no edit, and the range adds no new bin or entry file the
+    # package or checks name. The method set, the service-configuration
+    # schema, the read-policy allowlists, the socket permissions and the
+    # on-disk state are untouched; there is no migration.
+    #
+    # Earlier pin b336962: The change an operator will feel is
     # #359: the projection worker now runs with its own V8 heap limits — 256 MiB
     # old generation, 32 MiB young generation and an 8 MiB stack — passed as
     # `resourceLimits` when `nookd` creates it. Without them the worker inherited
@@ -563,7 +596,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=b33696245e9f1353675840210bf86236e7f89f9b";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=a7e260fbe6633727ac3e8c36a23b51e57917adf1";
       flake = false;
     };
 
