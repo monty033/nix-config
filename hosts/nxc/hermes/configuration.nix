@@ -314,7 +314,20 @@ let
       worker = {
         description = "Implements one bounded change and reports the commands it ran";
         mode = "subagent";
-        model = "opencode-go/deepseek-v4.1-flash";
+        # Muse Ember 1.1 on the OpenCode free route, promoted until midnight
+        # 2026-12-15 (@opencode, 2026-12-08). Temporary by design: revert to
+        # `opencode-go/deepseek-v4.1-flash` when the promo ends, because a
+        # lapsed promo id is expected to stop serving and every new worker then
+        # takes a brief it can never answer.
+        #
+        # Two properties of this route, both accepted by Patrick on 2026-12-08
+        # over a review that blocked on the first: free-route terms may allow
+        # training on prompts, and this worker runs edit and shell over private
+        # repositories. oc-tier's free-model deny-list does not reach here —
+        # `packages/opencode-api.sh` applies it client-side at session create,
+        # and a subagent spawned by the orchestrator's `task` tool never passes
+        # through that path — so the worker keeps the permissions below.
+        model = "opencode/muse-ember-1.1-free";
         prompt = ''
           You implement the one change you were given, and nothing else.
 
