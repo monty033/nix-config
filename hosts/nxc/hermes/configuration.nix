@@ -630,37 +630,46 @@ let
     doCheck = false;
     dontCheckRuntimeDeps = true;
   };
+  # Nous Research's official catalog plugins live in one repository, and two of
+  # the plugins below come from it: Home Assistant and the Claude Subscription
+  # DirectSDK provider. One pin covers both, by COMMIT — the repository carries
+  # no tags, so a tag is not an option, and each plugin's own version is only
+  # discoverable inside the tree.
+  hermesOfficialPluginsSrc = pkgs.fetchFromGitHub {
+    owner = "NousResearch";
+    repo = "hermes-official-plugins";
+    rev = "84fb7ec99055c6605eba2bab0ed172404acb6e39";
+    hash = "sha256-zuZzsrlXh4s9m5S1X8YHzlq9PUP0d+XfFxj0WGsPF2c=";
+    name = "hermes-official-plugins";
+  };
   # Home Assistant left core in Hermes 0.22 and ships as an official catalog
-  # plugin. Pin the upstream source and load its homeassistant/ subtree at the
-  # plugin root, which is where extraPlugins expects plugin.yaml.
+  # plugin. Load its homeassistant/ subtree at the plugin root, which is where
+  # extraPlugins expects plugin.yaml.
   homeAssistantHermesPlugin = pkgs.runCommand "homeassistant-hermes-plugin" { } ''
-    cp -r ${pkgs.fetchFromGitHub {
-      owner = "NousResearch";
-      repo = "hermes-official-plugins";
-      rev = "a4e311e433f1470b1fec15434deea6a05e8644eb";
-      hash = "sha256-q9gpwik7FUp2z6H69z5eoq7qNZYvdi6KvU7fOG796C4=";
-      name = "hermes-official-plugins";
-    }}/homeassistant $out
+    cp -r ${hermesOfficialPluginsSrc}/homeassistant $out
   '';
   # Restores idle/daily gateway session resets, which core no longer applies.
   sessionResetPolicyHermesPlugin = pkgs.fetchFromGitHub {
     owner = "fastfinge";
     repo = "hermes-session-reset-policy";
-    rev = "493df020496d2782d3fe15308cc3b6672c2224c4";
-    hash = "sha256-Ax//zlao53+YOwP/+v3AOYIH0R30U9ON7ixI3EjEEVI=";
+    rev = "5a3455f34e9595b48ea0e623bd1dd63179cbd574";
+    hash = "sha256-Mgi8mqu4+qZ55pzMZdxNgm9fR0dah+Mc5NhIocnBNIw=";
     name = "hermes-session-reset-policy";
   };
   # End-to-end encrypted push to Kyllene through ntfy. The phone supplies the
   # server URL and topic when it registers over the dashboard connection, so no
-  # endpoint is configured here; pinned to the revision Kyllene v0.15.0 expects
-  # (PLUGIN_REF) because app and plugin share a wire format. Declared rather than
-  # installed from the app: on this managed install an app-driven install writes
-  # an unmanaged copy and its enable leg persists nothing.
+  # endpoint is configured here. App and plugin share a wire format, so the pin
+  # follows the protocol rather than the calendar: the two commits this bump
+  # adds are additive (a cron run names the session it ran in, a call carries
+  # the caller profile) and the protocol's own `version` stays 1, which is what
+  # Kyllene reads. Declared rather than installed from the app: on this managed
+  # install an app-driven install writes an unmanaged copy and its enable leg
+  # persists nothing.
   heraldPushHermesPlugin = pkgs.fetchFromGitHub {
     owner = "Giton22";
     repo = "hermes-herald-push";
-    rev = "47297c5e2e2779e6895736e46f6e79ad91050e1d";
-    hash = "sha256-YCqQcdtcX3WuxZviu9/xDBKxASpPYuomalTw7xaYSjw=";
+    rev = "20d2ff9eb327798e6c0176b0c9db127f844294d1";
+    hash = "sha256-YmnGeoQ13uOawfsnT1VfIyuIdDx+cpV8FhXRmSh4d9I=";
     name = "hermes-herald-push";
   };
   mnemosyneHermesPlugin = pkgs.runCommand "mnemosyne-hermes-plugin" { } ''
@@ -686,8 +695,8 @@ let
   hermesProtonSrc = pkgs.fetchFromGitHub {
     owner = "Maytrella007";
     repo = "hermes-proton";
-    rev = "3e0612848cf20116294f9ff58e74aadf34bc858e";
-    hash = "sha256-sI10YsmMRJs4GdTq47SgneiN2Ea0E+9MUsjmABfvHwE=";
+    rev = "1bd40fe5ad91ec3640772db78f665e5c1fd5bc05";
+    hash = "sha256-UumKAr7oB9g4eGf/i7ki3CUsBIXVRq7w/5wxrwm9UWE=";
   };
   # Upstream ships the plugin and its `protonlite` client in one tree, and the
   # plugin imports the client from its own directory (`import protonlite`), so
@@ -713,10 +722,11 @@ let
   };
   # Claude Subscription DirectSDK (experimental) — routes Hermes inference
   # through the official Claude Code CLI so a Claude Pro/Max subscription can
-  # serve as a conversation model. The plugin now discovers available models
-  # live through Claude Code and requires CLI >= 2.1.293. Pinned by COMMIT, not
-  # version: upstream 0.3.0 spans materially different prompt-cache
-  # implementations, so the tag alone is not a safe pin.
+  # serve as a conversation model. Upstream retired the standalone repository
+  # for it (its last commit is a pointer at the monorepo), so the source is the
+  # shared official-plugins pin above and only that subtree is copied. It
+  # discovers models live through Claude Code; Haiku 5.5 needs CLI >= 2.1.293,
+  # which is what claudeCodeForHermes provides.
   #
   # The plugin declares no Python dependencies and Hermes' plugin loader
   # imports the directory directly (verified by running it from a plugin
@@ -726,15 +736,9 @@ let
   # It provides the Claude aliases and the availability fallbacks configured
   # below; the active default route (model.default / model.provider in the
   # settings block) now runs on a different provider.
-  claudeSubscriptionDirectsdkSrc = pkgs.fetchFromGitHub {
-    owner = "NousResearch";
-    repo = "hermes-plugin-claude-subscription-directsdk";
-    rev = "4bc79c78031d1a042b5d8a7314ceea283db5c5e2";
-    hash = "sha256-xrCfPlPKG5qYYFx7YMTo8Gp+bERcrSFvFZBUHgiM44M=";
-  };
   claudeSubscriptionDirectsdkPlugin =
     pkgs.runCommand "claude-subscription-directsdk-hermes-plugin" { } ''
-      cp -r ${claudeSubscriptionDirectsdkSrc} $out
+      cp -r ${hermesOfficialPluginsSrc}/claude-subscription-directsdk $out
       chmod -R a+rX $out
     '';
   # Hermes' sealed venv does not include external plugin packages. Keep the
