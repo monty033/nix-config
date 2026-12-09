@@ -502,6 +502,7 @@ let
     config.allowUnfree = true;
   };
   hermesBasePython = hermesBasePkgs.python312.pkgs;
+  # Retained unused until the embeddings follow-up below reuses it.
   fastembed = hermesBasePython.fastembed.overridePythonAttrs (old: {
     # Hermes's full sealed environment already supplies the rest of
     # FastEmbed's runtime dependencies. Add only packages absent there to
@@ -598,30 +599,34 @@ let
     doCheck = false;
   };
   # Mnemosyne is not in the pinned nixpkgs set. Build both wheels from source.
-  # Include the embeddings extra because mnemosyne-hermes declares it as a
-  # runtime dependency. The host now has enough RAM and swap for this closure;
-  # retain the prebuilt mypy wheel and serialized build settings as safeguards.
+  # The host now has enough RAM and swap for this closure; retain the prebuilt
+  # mypy wheel and serialized build settings as safeguards.
+  #
+  # 4.0.0 / 0.7.7 (bump 2026-12-08). Embeddings stay off, as they were under 3.15.1:
+  # fastembed is a compiled stack and the provider runs in Hermes' 3.14 venv, so the
+  # python312 copy on PYTHONPATH never imports. 4.0's embeddings floor also wants
+  # sqlite-vec>=0.1.9, which nixpkgs does not carry; enabling vector recall is a
+  # separate follow-up (rebuild the stack for 3.14 and package sqlite-vec 0.1.9).
   mnemosyneMemory = hermesBasePython.buildPythonPackage rec {
     pname = "mnemosyne-memory";
-    version = "3.15.1";
+    version = "4.0.0";
     src = pkgs.fetchurl {
-      url = "https://files.pythonhosted.org/packages/48/1b/d1ee3346df25396f9aea6aff2518823a815142b2a92638d06c9cd7c5015c/mnemosyne_memory-3.15.1-py3-none-any.whl";
-      hash = "sha256-vHmmJ30hlbulkSMpKSTo/1QhNXxY7lQ6IwVLjdl9dIQ=";
+      url = "https://files.pythonhosted.org/packages/af/d3/ebab3bdf259c8d6f1b572552356751e5f224e2bce4494040611708c3657d/mnemosyne_memory-4.0.0-py3-none-any.whl";
+      hash = "sha256-PoC/9jkhq1VNPbwXFpAOBkwxdEt+YBNdmXX3OnMCanY=";
     };
     format = "wheel";
     propagatedBuildInputs = [
       sqliteVec
-      fastembed
     ];
     doCheck = false;
     dontCheckRuntimeDeps = true;
   };
   mnemosyneHermes = hermesBasePython.buildPythonPackage rec {
     pname = "mnemosyne-hermes";
-    version = "0.5.0";
+    version = "0.7.7";
     src = pkgs.fetchurl {
-      url = "https://files.pythonhosted.org/packages/5d/64/12c46a5dcc02ad23c7c37d0a6b55a8dfc3cfbdc6d64c3cdeaa2b52e23e99/mnemosyne_hermes-0.5.0-py3-none-any.whl";
-      hash = "sha256-z6vtLygWxr+ypkBJjLMzjo3r1p4XiqCrYZV2iJljaL8=";
+      url = "https://files.pythonhosted.org/packages/49/1f/0ee073e29e47c2e67293aba12f617d3f478654c1f6a10ab3b3cbaeabc6c4/mnemosyne_hermes-0.7.7-py3-none-any.whl";
+      hash = "sha256-SXSZb9MoqPp3Uay8yt9xKDfU6dcDr88HBnkWzjNqPQ8=";
     };
     format = "wheel";
     propagatedBuildInputs = [
