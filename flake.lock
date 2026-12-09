@@ -217,16 +217,16 @@
     "nookbridge": {
       "flake": false,
       "locked": {
-        "lastModified": 1796640697,
-        "narHash": "sha256-vy1oGicnPnVTW+Qi+UMszxB/6wiTSMneGt7n0ewnWHs=",
+        "lastModified": 1796776005,
+        "narHash": "sha256-WtFD7hpi4GCoDn+QKqHkrc5r6nK4LIzWAPRTQuResI4=",
         "ref": "refs/heads/main",
-        "rev": "0e1d9f5eea1caed0b3c349d9a89cbe85c39c5166",
-        "revCount": 880,
+        "rev": "b33696245e9f1353675840210bf86236e7f89f9b",
+        "revCount": 907,
         "type": "git",
         "url": "https://git.montycasa.net/patrick/NookBridge"
       },
       "original": {
-        "rev": "0e1d9f5eea1caed0b3c349d9a89cbe85c39c5166",
+        "rev": "b33696245e9f1353675840210bf86236e7f89f9b",
         "type": "git",
         "url": "https://git.montycasa.net/patrick/NookBridge"
       }
