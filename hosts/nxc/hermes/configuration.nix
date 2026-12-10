@@ -1417,18 +1417,20 @@ in
         coreToolsets = [ "hermes-cli" "files" "web" "computer" "memory" ];
       in
       {
-      # Default conversation model is DeepSeek V4.1 Flash served through OpenCode
-      # Go (provider `opencode-go`), the reseller route. The gateway ID there is
-      # `deepseek-v4.1-flash`; the platform API spells the same weights
-      # `deepseek-flash`, which is why the two rows in `aliases` differ by
-      # provider rather than by model. The platform API route stays credentialed
-      # and one command away as `dsflash`, and it is also the first conversation
-      # fallback, so an OpenCode Go outage degrades to the direct route instead
-      # of leaving the family. No per-model compaction override is declared for
-      # either route (see compression below), so both use the global 300k cap
-      # like other models — deliberately short of the model's 1M window.
+      # Default conversation model is Muse Ember 1.1 served through OpenCode Go
+      # (provider `opencode-go`), the reseller route, where the ID carries the
+      # `-free` suffix. Free-route terms may allow training on prompts; Patrick
+      # accepted that for the conversation default on 2026-12-09, the same call he
+      # made for the coding worker above. The free tier is promotional and
+      # expected to end around 2026-12-15; the default has to be repointed before
+      # that rather than left to lapse. The route it replaced, DeepSeek V4.1 Flash
+      # on the same gateway (`deepseek-v4.1-flash`), is still the `flash` alias for
+      # a per-session switch, and its platform-API spelling `deepseek-flash` is the
+      # `dsflash` alias. No per-model compaction override is declared (see
+      # compression below), so the global 300k cap applies — deliberately short of
+      # this model's 1M window.
       model = {
-        default = "deepseek-v4.1-flash";
+        default = "muse-ember-1.1-free";
         provider = "opencode-go";
         # Reasoning effort per model lives in agent.reasoning_overrides below.
         # `model.reasoning_effort` is not a recognized key in this section's
@@ -1442,13 +1444,13 @@ in
           sonnet = "claude-subscription-directsdk-experimental/claude-sonnet-5-5";
           opus = "claude-subscription-directsdk-experimental/claude-opus-5-5[1m]";
           mm = "minimax/MiniMax-M3.1-Flash";
-          # The default conversation model on its default route. The `flash`
-          # name keeps pointing at whatever the default route is.
+          # The route the conversation default replaced. `/model flash` moves the
+          # current session back to it without a rebuild; it does NOT repoint the
+          # default, which needs the model block above changed and the host rebuilt.
           flash = "opencode-go/deepseek-v4.1-flash";
           # Historical name for the reseller route, kept because it is the name
-          # already in muscle memory. While the default is the reseller route it
-          # resolves to the same pair as `flash`; its gateway ID is
-          # `deepseek-v4.1-flash`.
+          # already in muscle memory. Resolves to the same pair as `flash`; the
+          # gateway ID there is `deepseek-v4.1-flash`.
           ocflash = "opencode-go/deepseek-v4.1-flash";
           # Alternative transport for the same weights, kept credentialed and
           # one command away: `/model dsflash`. Its ID on the platform API is
@@ -1825,13 +1827,16 @@ in
         reasoning_effort = "medium";
         # Per-model reasoning override. Keys are model IDs (spelling-tolerant
         # resolver in hermes_constants.resolve_per_model_reasoning_effort).
-        # The default conversation model runs at medium, declared under both the
-        # reseller ID it is routed as and the platform-API spelling of the same
-        # weights, so switching between those routes does not change the effort.
+        # The default conversation model runs at medium under its own key, so a
+        # later change to the global level above cannot move it by accident. The
+        # DeepSeek entries stay at medium under both the reseller ID and the
+        # platform-API spelling of the same weights, so the flash alias keeps the
+        # effort it had as the default.
         # Haiku's entry covers sessions that select Haiku directly; delegation
         # children take their effort from `delegation.reasoning_effort` above.
         # Session-scoped /reasoning --session always wins for that session.
         reasoning_overrides = {
+          "muse-ember-1.1-free" = "medium";
           "deepseek-flash" = "medium";
           "deepseek-v4.1-flash" = "medium";
           "claude-haiku-5-5" = "high";
