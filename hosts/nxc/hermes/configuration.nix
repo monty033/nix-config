@@ -503,29 +503,6 @@ let
     system = pkgs.stdenv.hostPlatform.system;
     config.allowUnfree = true;
   };
-  hermesBasePython = hermesBasePkgs.python312.pkgs;
-  # Retained unused until the embeddings follow-up below reuses it.
-  fastembed = hermesBasePython.fastembed.overridePythonAttrs (old: {
-    # Hermes's full sealed environment already supplies the rest of
-    # FastEmbed's runtime dependencies. Add only packages absent there to
-    # avoid collisions in nix-hermes-agent's extraPythonPackages guard.
-    dependencies = builtins.filter
-      (dep: builtins.elem (lib.getName dep) [
-        "loguru"
-        "mmh3"
-        "py-rust-stemmers"
-        "pystemmer"
-        "snowballstemmer"
-      ])
-      old.dependencies;
-    dontCheckRuntimeDeps = true;
-    pythonImportsCheck = [];
-  });
-  sqliteVec = hermesBasePython.sqlite-vec.overridePythonAttrs (_: {
-    # nixpkgs 26.05 omits NumPy from sqlite-vec's runtime-check inputs;
-    # Mnemosyne propagates NumPy explicitly below.
-    dontCheckRuntimeDeps = true;
-  });
   python312 = pkgs.python312.override {
     packageOverrides = _self: super: {
       sse-starlette = super.sse-starlette.overridePythonAttrs (_: { dontCheckRuntimeDeps = true; });
@@ -674,8 +651,8 @@ let
   sessionResetPolicyHermesPlugin = pkgs.fetchFromGitHub {
     owner = "fastfinge";
     repo = "hermes-session-reset-policy";
-    rev = "5a3455f34e9595b48ea0e623bd1dd63179cbd574";
-    hash = "sha256-Mgi8mqu4+qZ55pzMZdxNgm9fR0dah+Mc5NhIocnBNIw=";
+    rev = "91a92d380675de2ab1030184c58a425183097259";
+    hash = "sha256-zvtlRhal9CZA2ro8JYKWdld+ZpoAJsUHVoKkjYw1LNo=";
     name = "hermes-session-reset-policy";
   };
   # End-to-end encrypted push to Kyllene through ntfy. The phone supplies the
