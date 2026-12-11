@@ -13,6 +13,10 @@ writeShellApplication {
   name = "provider-usage-graph";
   runtimeInputs = [ (python3.withPackages (ps: [ ps.matplotlib ])) ];
   text = ''
+    # The Hermes service exports PYTHONPATH pointing at its python3.14 site
+    # packages. Inherited here, it makes this python3.13 closure import the
+    # 3.14 numpy and fail, so drop it before running.
+    unset PYTHONPATH
     exec python3 ${./provider-usage-graph.py} "$@"
   '';
   meta = {
