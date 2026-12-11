@@ -37,7 +37,7 @@ See [`host-states.md`](host-states.md) for the latest recorded operational snaps
 
 ## OpenCode v2 on Hermes
 
-Hermes runs the pinned OpenCode v2 package (`2.4.4`) on its Tailscale address,
+Hermes runs the pinned OpenCode v2 package (`2.5.1`) on its Tailscale address,
 port `4096`. On Murdock, run `opencode-hermes` to launch the pinned TUI against
 `http://hermes.skink-galaxy.ts.net:4096`; browser access uses
 `https://opencode.montycasa.net` through Caddy TLS to the Hermes Tailscale
@@ -57,7 +57,7 @@ activation, which is why the wrapper refuses that verb. Note that Hermes'
 wrapper and Murdock's have the same name but different jobs — Murdock's connects
 by MagicDNS from the laptop.
 
-`opencode-server.service` declaratively loads OpenChamber Claude (`@openchamber/opencode-claude` 1.3.7) and Goal (`opencode-goal-plugin` 1.2.0) from pinned Nix packages via `OPENCODE_CONFIG_CONTENT`. The Goal package is also in Murdock's profile: OpenCode v2 advertises its remote TUI component, and the local matching package makes that component available without a runtime npm fetch. Claude's Agent SDK integration requires the Claude Code CLI on the Hermes service PATH; authentication remains the user's normal Claude CLI state. Review Goal's `verify-cmd` configuration before use: it runs a command to verify goal completion.
+`opencode-server.service` declaratively loads OpenChamber Claude (`@openchamber/opencode-claude` 1.3.7), Goal (`opencode-goal-plugin` 1.2.0) and Usage Lens (`opencode-usage-lens` 0.1.0) from pinned Nix packages via `OPENCODE_CONFIG_CONTENT`. The Goal and Usage Lens packages are also in Murdock's profile: OpenCode v2 advertises their remote TUI components, and the local matching packages make those components available without a runtime npm fetch. Usage Lens is the `/usage-lens` page: it reads the server's SQLite database read-only on the server host and answers over RPC; the TUI half runs in the client's process. Claude's Agent SDK integration requires the Claude Code CLI on the Hermes service PATH; authentication remains the user's normal Claude CLI state. Review Goal's `verify-cmd` configuration before use: it runs a command to verify goal completion.
 
 Six agents are declared in the same config, on top of the untouched built-ins:
 `orchestrator` (Opus, primary) plans and verifies; `worker` (DeepSeek Flash,

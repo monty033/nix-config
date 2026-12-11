@@ -8,12 +8,12 @@
 
 stdenvNoCC.mkDerivation rec {
   pname = "opencode-v2";
-  version = "2.4.4";
+  version = "2.5.1";
 
   # Official upstream standalone release artifact (Linux x64, glibc).
   src = fetchurl {
     url = "https://opencode.ai/files/bin/${version}/opencode-linux-x64.tar.gz";
-    hash = "sha256-xwpDyy+7+XJKq6LH+kcST1r0NPOCCD+rAVCOCO1RyTw=";
+    hash = "sha256-RPufs95hHJjqQqH1tfwBaVIET2mvr9OSuG+Ge2QpHe8=";
   };
   sourceRoot = ".";
 

@@ -30,6 +30,7 @@ let
   opencode-v2 = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-v2;
   opencode-claude = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-claude;
   opencode-goal-plugin = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-goal-plugin;
+  opencode-usage-lens = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-usage-lens;
   # SearXNG on the LAN answers its JSON API without a key: the gateway already
   # searches through it, and it is the one scoped fetch route the OpenCode scout
   # pair is given. The research pair gets no fetch route at all. The literal
@@ -205,6 +206,7 @@ let
     plugins = [
       "${opencode-claude}/lib/node_modules/@openchamber/opencode-claude"
       "${opencode-goal-plugin}/share/opencode-goal-plugin"
+      "${opencode-usage-lens}/share/opencode-usage-lens"
     ];
     # A session stores its own model and selecting an agent does not change it, so
     # the agent's `model` only decides the first request of a session that has not

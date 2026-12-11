@@ -7,13 +7,14 @@ let
   };
   opencode-v2 = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-v2;
   opencode-goal-plugin = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-goal-plugin;
+  opencode-usage-lens = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-usage-lens;
   # Antigravity CLI (`agy`), Google's terminal coding agent. The flake exports
   # it already instantiated with allowUnfree, so it can be consumed directly.
   antigravity-cli = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli;
   # Logseq 2.x database version; nixpkgs' `logseq` is the older Markdown build.
   logseq-db = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.logseq-db;
   # Connects the OpenCode TUI/CLI to the Hermes server over Tailscale. Matches
-  # Hermes' wrapper: opencode-v2 2.4.4 only honours `--server` after the deepest
+  # Hermes' wrapper: opencode-v2 2.5.1 only honours `--server` after the deepest
   # subcommand, so placing it at the root silently falls back to a local server.
   # Password is read at run time from Patrick's 0400 sops secret, never from Nix.
   opencode-hermes = pkgs.writeShellApplication {
@@ -120,6 +121,7 @@ in
     pkgs-unstable.codex
     opencode-v2
     opencode-goal-plugin
+    opencode-usage-lens
     opencode-hermes
     hermes-desktop-remote
     pkgs-unstable.opencode-desktop
