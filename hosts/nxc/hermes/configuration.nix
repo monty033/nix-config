@@ -602,12 +602,25 @@ let
   # The host now has enough RAM and swap for this closure; retain the prebuilt
   # mypy wheel and serialized build settings as safeguards.
   #
-  # 4.0.0 / 0.7.7 (bump 2026-12-08). Embeddings stay off, as they were under 3.15.1:
-  # fastembed is a compiled stack and the provider runs in Hermes' 3.14 venv, so the
-  # python312 copy on PYTHONPATH never imports. 4.0's embeddings floor also wants
-  # sqlite-vec>=0.1.9, which nixpkgs does not carry; enabling vector recall is a
-  # separate follow-up (rebuild the stack for 3.14 and package sqlite-vec 0.1.9).
-  mnemosyneMemory = hermesBasePython.buildPythonPackage rec {
+  # 4.0.0 / 0.7.7 (bump 2026-12-08); embeddings enabled 2026-12-09.
+  # The whole stack is built for 3.14 now: the provider runs in Hermes' sealed
+  # 3.14 venv, so the compiled pieces (fastembed, onnxruntime, sqlite-vec) must
+  # match that interpreter or they fail to import and recall loses its vectors.
+  # 4.0's embeddings floor wants sqlite-vec>=0.1.9,<0.1.10; nixpkgs carries
+  # 0.1.6, so 0.1.9 is packaged from its py3-none-manylinux wheel below.
+  hermesPython314 = hermesBasePkgs.python314.pkgs;
+  sqliteVec019 = hermesPython314.buildPythonPackage rec {
+    pname = "sqlite-vec";
+    version = "0.1.9";
+    src = pkgs.fetchurl {
+      url = "https://files.pythonhosted.org/packages/6f/ad/6afd073b0f817b3e03f9e37ad626ae341805891f23c74b5292818f49ac63/sqlite_vec-0.1.9-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux1_x86_64.whl";
+      hash = "sha256-FRVyeZC0nnm8r3X97i/8fUYfi2aQUBMjElHxyJOOd4Y=";
+    };
+    format = "wheel";
+    doCheck = false;
+    dontCheckRuntimeDeps = true;
+  };
+  mnemosyneMemory = hermesPython314.buildPythonPackage rec {
     pname = "mnemosyne-memory";
     version = "4.0.0";
     src = pkgs.fetchurl {
@@ -616,12 +629,14 @@ let
     };
     format = "wheel";
     propagatedBuildInputs = [
-      sqliteVec
+      sqliteVec019
+      hermesPython314.onnxruntime
+      hermesPython314.fastembed
     ];
     doCheck = false;
     dontCheckRuntimeDeps = true;
   };
-  mnemosyneHermes = hermesBasePython.buildPythonPackage rec {
+  mnemosyneHermes = hermesPython314.buildPythonPackage rec {
     pname = "mnemosyne-hermes";
     version = "0.7.7";
     src = pkgs.fetchurl {
@@ -679,7 +694,7 @@ let
   };
   mnemosyneHermesPlugin = pkgs.runCommand "mnemosyne-hermes-plugin" { } ''
     mkdir -p $out
-    cp -r ${mnemosyneHermes}/lib/python3.12/site-packages/mnemosyne_hermes/* $out/
+    cp -r ${mnemosyneHermes}/lib/python3.14/site-packages/mnemosyne_hermes/* $out/
     chmod -R a+rX $out
   '';
   # hermes-proton — Proton Mail, Calendar, Contacts and Drive for Hermes, over
@@ -748,8 +763,8 @@ let
     '';
   # Hermes' sealed venv does not include external plugin packages. Keep the
   # closure on PYTHONPATH for the gateway only; do not alter global Python state.
-  mnemosynePythonPath = lib.makeSearchPath python312.sitePackages
-    (python312.pkgs.requiredPythonModules [ mnemosyneMemory mnemosyneHermes ]);
+  mnemosynePythonPath = lib.makeSearchPath hermesPython314.python.sitePackages
+    (hermesPython314.requiredPythonModules [ mnemosyneMemory mnemosyneHermes ]);
   hermes-scripts = pkgs.runCommandLocal "hermes-scripts" { } ''
     mkdir -p $out/dns_migration
     install -m 0555 ${../../../scripts/dns_migration/switch_dns_path.py} $out/dns_migration/switch_dns_path.py
