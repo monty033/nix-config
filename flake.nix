@@ -48,7 +48,62 @@
       inputs.home-manager.follows = "home-manager";
     };
 
-    # Pinned to NookBridge main at a7e260f. The change an operator will feel
+    # Pinned to NookBridge main at 24c47df. The change a reader feels is
+    # #362: a `notes.get` / `notesnook_get_note` call that negotiates a
+    # response body may now return a stored row up to 1 MiB (was 256 KiB).
+    # `nook-mcp`, which Hermes uses, negotiates automatically. Projection
+    # runs span by span in the worker under a 30 s read deadline; the daemon
+    # grants such a request max(configured, 42 s) capped at the 60 s schema
+    # maximum, and the MCP proxy extends its per-call deadline to 44 s from
+    # the start of the call, only at the accept exchange, never shortening a
+    # longer custom deadline. Every other request keeps 10 s in the daemon
+    # and 12 s in the proxy, so Hermes's 60 s MCP timeout still covers it
+    # and no unit, option or Hermes setting changes.
+    #
+    # A `notes.get` that does not negotiate a body now answers `oversize`
+    # from the row size alone above 262,144 bytes, with zero projection —
+    # that is the answer `nook-mcp` retries with `accept` on; before, it
+    # answered `unavailable` and the retry never happened. Rows over
+    # 1 MiB keep `unavailable`.
+    #
+    # Caps that moved with the bound, all staging values that #337 replaces
+    # with Notesnook's own limit: stored-read bound 1 MiB; decode bound and
+    # per-block/inline caps 2 MiB; structural counts 262,144; native parser
+    # tokens 2,000,000; fallback tokens 1,000,000; nesting depth 16 → 64
+    # (a staging value for #337).
+    #
+    # #361 (the other merge in this range): a negotiated large read is now
+    # projected chunk by chunk in the worker instead of as one
+    # whole-document worker job, and the whole-job fallback after a
+    # chunked strict refusal runs under a per-call job timeout equal to
+    # the remaining request budget, while scan and span jobs keep the
+    # global 8 s.
+    #
+    # Writes and admission bounds are unchanged: a content update to a
+    # stored row above 262,144 bytes is refused before any decode, with
+    # exactly the code the previous build gave per branch (legacy,
+    # exact-header/headerless versioned `too_large`, regex-only frontmatter
+    # `unsupported_content`, whitespace-only rows, native-verbatim). A note
+    # readable at 1 MiB still cannot be edited through NookBridge. Above
+    # 32,768 characters a worker miss answers `unavailable` instead of
+    # decoding inline; the edit census skips its inline comparison above
+    # 262,144 bytes; operator view and edit preimage keep the 256 KiB bound.
+    #
+    # Known limit: a ~1 MiB note that is a single top-level block (one
+    # giant blockquote) folds as one span and can exceed the 8 s per-job
+    # budget, answering `unavailable`. This is documented in the project's
+    # docs/usage.md.
+    #
+    # Follow-up: `nookctl` and the operator socket cannot fetch notes over
+    # 256 KiB; there is no response-body path on that socket.
+    #
+    # Packaging: `package.json` and `package-lock.json` are unchanged across
+    # a7e260f..24c47df and the bin map is identical, so `npmDepsHash` in
+    # `packages/nookbridge.nix` needs no edit; no new bin or entry file.
+    # No service.json, settings, readPolicy, socket-permission, state or
+    # migration change.
+    #
+    # Earlier pin a7e260f: The change an operator will feel
     # is #360: credential-free `nn://` note links now read back as Markdown
     # links, `[text](nn://…)`. Before, the native decoder refused the whole
     # note as `url_inert`, the read fell back to the read-only renderer, and
@@ -596,7 +651,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=a7e260fbe6633727ac3e8c36a23b51e57917adf1";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=24c47dfc21b0bc7bab330f91252cf92bd36c3ce2";
       flake = false;
     };
 
