@@ -48,7 +48,26 @@
       inputs.home-manager.follows = "home-manager";
     };
 
-    # Pinned to NookBridge main at 24c47df. The change a reader feels is
+    # Pinned to NookBridge main at 35e5730. The change an operator will
+    # feel is #367 (fixes #366): every forward bridge write path now emits
+    # Notesnook's own `data-block-id` attributes, so core's preProcess no
+    # longer rewrites and persists bridge-written notes when they are read
+    # or listed. Notes the bridge wrote before this pin are still rewritten
+    # once by core on their next read (≤0.13 s at the 262,144-byte bound).
+    #
+    # No bound value changes, but the effective text capacity under the
+    # 262,144-byte write bound shrinks to about 218–221 KB for flat prose,
+    # about 68–70 KB for many-tiny-paragraph notes (id-less-equivalent
+    # text). Read-back Markdown is unchanged.
+    #
+    # `package.json` and `package-lock.json` are unchanged across the two
+    # pins, so `npmDepsHash` is unchanged and `packages/nookbridge.nix`
+    # needs no edit; no new bin or entry file. There is no option, unit or
+    # Hermes setting change, and the method set, service-configuration
+    # schema, read-policy allowlists, socket permissions and on-disk
+    # state are untouched; there is no migration.
+    #
+    # Earlier pin 24c47df: The change a reader feels is
     # #362: a `notes.get` / `notesnook_get_note` call that negotiates a
     # response body may now return a stored row up to 1 MiB (was 256 KiB).
     # `nook-mcp`, which Hermes uses, negotiates automatically. Projection
@@ -651,7 +670,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=24c47dfc21b0bc7bab330f91252cf92bd36c3ce2";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=35e573020bcd94dd7715dde8f6efbcb0fb402dd1";
       flake = false;
     };
 
