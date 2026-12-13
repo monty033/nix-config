@@ -57,6 +57,13 @@
     settings = {
       #server.externalDomain = "";
       newVersionCheck.enabled = true;
+      # Smart Search model (Stage 10 PR B): SigLIP instead of the default
+      # ViT-B-32__openai. The embedding dimension differs, so deploying this
+      # requires a full Smart Search re-embed (Jobs -> Smart Search -> All)
+      # before search is complete again; until then, not-yet-re-embedded
+      # assets are missing from Smart Search. Face recognition stays at the
+      # buffalo_l default. Rollback cost is a second full re-embed.
+      machineLearning.clip.modelName = "ViT-B-16-SigLIP__webli";
     };
 
     database = {
