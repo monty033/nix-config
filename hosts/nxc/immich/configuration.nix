@@ -44,7 +44,12 @@
     # port = 2283;
     openFirewall = true;
     mediaLocation = "/mnt/home_media/immich";
-    accelerationDevices = [ "/dev/dri" ];
+    # Exact-node form, not the bare directory: upstream maps this to
+    # DeviceAllow on both units, and a directory entry does not grant the
+    # render node under the device policy (see the ML note below). The
+    # server unit carries the same latent denial for transcoding; fixing
+    # the option fixes both units in one place.
+    accelerationDevices = [ "/dev/dri/renderD128" ];
     secretsFile = config.sops.secrets."immich-secrets".path;
     environment = {
       TZ = "America/New_York";
@@ -59,6 +64,21 @@
       createDB = true;
     };
   };
+
+  # ML on the Intel iGPU via OpenVINO (Stage 10 PR A, corrected).
+  #
+  # Root cause (proven 2026-12-13 by sandbox-property bisection): the
+  # bare-directory DeviceAllow above did not grant the render node under
+  # the device policy, so OpenVINO's GPU enumeration inside the ML unit
+  # saw CPU only and silently ran the CPU device (manifest device:null,
+  # CPU-compiled blob). Observed artifact facts: the service opens
+  # .../openvino/x86_64/batch1/*.blob (CPU compile) while correct GPU selection
+  # opens .../openvino/12.3.0-80eu/batch1/*.blob with device facts set.
+  # The exact-node accelerationDevices value fixes enumeration for both
+  # units; no device-id pin is needed (it equals the code default).
+  # Frigate's module carries the same directory form (modules/dev/
+  # frigate.nix); Stage 11 moves its detector to Coral and S53's
+  # follow-up should fix it there.
 
   # Use the shared Intel GPU module. Keep the existing `render` group during
   # this first migration because the mutable guest already has it at GID 104.
