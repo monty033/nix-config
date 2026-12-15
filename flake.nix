@@ -48,7 +48,35 @@
       inputs.home-manager.follows = "home-manager";
     };
 
-    # Pinned to NookBridge main at 35e5730. The change an operator will
+    # Pinned to NookBridge main at 0f194a4. The range carries #368 and
+    # #369. What an operator will feel today: nothing. The 262,144-byte
+    # write bound still binds first, so no write outcome changes.
+    #
+    # What's new: every forward bridge write that produces a new row is
+    # now also checked against Notesnook's sync admission bound
+    # (P ≤ 12,529,648 bytes: the 12,533,744-byte row ceiling less a
+    # 4 KiB guard, as Notesnook stringifies the row), and the sync
+    # queue's pending rows are budgeted at 64 MiB so that a push batch
+    # can never exceed the server's 100 MiB message limit. A write past
+    # the budget is refused with `sync_required` until the next sync.
+    # At today's 262,144-byte data bound, no row a bridge write can
+    # produce comes near the budget: 64 pending rows stay far below
+    # 64 MiB. The legacy charge is 262,144 bytes per marker that has
+    # no recorded size.
+    #
+    # On-disk state: a new sidecar KV record holds per-row sizes. The
+    # main sync-queue record is byte-identical to before, so booting an
+    # earlier generation loads the queue intact; this was verified
+    # against 35e5730. A missing or corrupt sidecar falls back and
+    # never blocks startup.
+    #
+    # `package.json` and `package-lock.json` are unchanged across the two
+    # pins, so `npmDepsHash` is unchanged and `packages/nookbridge.nix`
+    # needs no edit. There is no option, unit or Hermes setting change,
+    # and the method set, service-configuration schema, read-policy
+    # allowlists and socket permissions are unchanged.
+    #
+    # Earlier pin 35e5730: The change an operator will
     # feel is #367 (fixes #366): every forward bridge write path now emits
     # Notesnook's own `data-block-id` attributes, so core's preProcess no
     # longer rewrites and persists bridge-written notes when they are read
@@ -670,7 +698,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=35e573020bcd94dd7715dde8f6efbcb0fb402dd1";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=0f194a43b566ef1a5ecef823cb349b168dc0a154";
       flake = false;
     };
 
