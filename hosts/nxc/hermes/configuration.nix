@@ -316,20 +316,25 @@ let
       worker = {
         description = "Implements one bounded change and reports the commands it ran";
         mode = "subagent";
-        # Muse Ember 1.1 on the OpenCode free route, promoted until midnight
-        # 2026-12-15 (@opencode, 2026-12-08). Temporary by design: revert to
-        # `opencode-go/deepseek-v4.1-flash` when the promo ends, because a
+        # SubQ Savant 1.4 on the OpenCode free route. OpenCode lists it as free
+        # for a limited time with its own daily request limit and states the
+        # provider does not train on the data (opencode.ai/docs/zen, checked
+        # 2026-12-16); that is a docs page, not a contract. Temporary by design: if
+        # the promo ends, revert to `opencode/deepseek-v4.1-flash`, because a
         # lapsed promo id is expected to stop serving and every new worker then
         # takes a brief it can never answer.
         #
-        # Two properties of this route, both accepted by Patrick on 2026-12-08
-        # over a review that blocked on the first: free-route terms may allow
-        # training on prompts, and this worker runs edit and shell over private
-        # repositories. oc-tier's free-model deny-list does not reach here —
-        # `packages/opencode-api.sh` applies it client-side at session create,
-        # and a subagent spawned by the orchestrator's `task` tool never passes
-        # through that path — so the worker keeps the permissions below.
-        model = "opencode/muse-ember-1.1-free";
+        # The 2026-12-08 acceptance covered the previous free route (Muse Ember
+        # 1.1), over a review that blocked on the first point: free-route terms may
+        # allow training on prompts, and this worker runs edit and shell over
+        # private repositories. SubQ Savant 1.4 sits on the same free tier and its
+        # docs state no training on the data; the move to it was Patrick's request
+        # on 2026-12-16.
+        # oc-tier's free-model deny-list does not reach here — `packages/opencode-api.sh`
+        # applies it client-side at session create, and a subagent spawned by the
+        # orchestrator's `task` tool never passes through that path — so the
+        # worker keeps the permissions below.
+        model = "opencode/subq-savant-1.4-free";
         prompt = ''
           You implement the one change you were given, and nothing else.
 
@@ -1411,20 +1416,28 @@ in
         coreToolsets = [ "hermes-cli" "files" "web" "computer" "memory" ];
       in
       {
-      # Default conversation model is Muse Ember 1.1 served through OpenCode Go
+      # Default conversation model is SubQ Savant 1.4 served through OpenCode Go
       # (provider `opencode-go`), the reseller route, where the ID carries the
-      # `-free` suffix. Free-route terms may allow training on prompts; Patrick
-      # accepted that for the conversation default on 2026-12-09, the same call he
-      # made for the coding worker above. The free tier is promotional and
-      # expected to end around 2026-12-15; the default has to be repointed before
-      # that rather than left to lapse. The route it replaced, DeepSeek V4.1 Flash
-      # on the same gateway (`deepseek-v4.1-flash`), is still the `flash` alias for
-      # a per-session switch, and its platform-API spelling `deepseek-flash` is the
-      # `dsflash` alias. No per-model compaction override is declared (see
-      # compression below), so the global 300k cap applies — deliberately short of
-      # this model's 1M window.
+      # `-free` suffix. OpenCode lists it as free for a limited time with its own
+      # daily request limit and states the provider does not train on the data
+      # (opencode.ai/docs/zen, checked 2026-12-16). That statement is a docs page,
+      # not a contract: the free-route acceptance of 2026-12-09 (terms that may
+      # allow training on prompts) covered the previous free model, and if this
+      # provider stops saying it does not train, the free route has to be treated
+      # that way again. Repoint the default when the promo ends — no end date is
+      # announced. The two lapses seen on this host behaved differently: on
+      # 2026-11-30 a route withdrawn from the reseller's catalogue was rejected
+      # outright rather than falling back, and on 2026-12-16 the lapsed Ember promo
+      # fell back to DeepSeek Flash instead. The conversation default before
+      # the free-route models, DeepSeek V4.1 Flash on the same gateway
+      # (`deepseek-v4.1-flash`), is still the `flash` alias for a per-session
+      # switch. On the separate `deepseek` provider, the platform-API spelling
+      # `deepseek-flash` is the `dsflash` alias and the first conversation
+      # fallback entry. No per-model compaction
+      # override is declared (see compression below), so the global 300k cap
+      # applies — well short of this model's 4M window.
       model = {
-        default = "muse-ember-1.1-free";
+        default = "subq-savant-1.4-free";
         provider = "opencode-go";
         # Reasoning effort per model lives in agent.reasoning_overrides below.
         # `model.reasoning_effort` is not a recognized key in this section's
@@ -1438,9 +1451,10 @@ in
           sonnet = "claude-subscription-directsdk-experimental/claude-sonnet-5-5";
           opus = "claude-subscription-directsdk-experimental/claude-opus-5-5[1m]";
           mm = "minimax/MiniMax-M3.1-Flash";
-          # The route the conversation default replaced. `/model flash` moves the
-          # current session back to it without a rebuild; it does NOT repoint the
-          # default, which needs the model block above changed and the host rebuilt.
+          # The conversation default before the free-route models. `/model flash`
+          # moves the current session back to it without a rebuild; it does NOT
+          # repoint the default, which needs the model block above changed and the
+          # host rebuilt.
           flash = "opencode-go/deepseek-v4.1-flash";
           # Historical name for the reseller route, kept because it is the name
           # already in muscle memory. Resolves to the same pair as `flash`; the
@@ -1821,8 +1835,9 @@ in
         reasoning_effort = "medium";
         # Per-model reasoning override. Keys are model IDs (spelling-tolerant
         # resolver in hermes_constants.resolve_per_model_reasoning_effort).
-        # The default conversation model runs at medium under its own key, so a
-        # later change to the global level above cannot move it by accident. The
+        # The default conversation model runs at high under its own key, one of
+        # the three levels this route advertises (low, high, max); the key keeps a
+        # later change to the global level above from moving it by accident. The
         # DeepSeek entries stay at medium under both the reseller ID and the
         # platform-API spelling of the same weights, so the flash alias keeps the
         # effort it had as the default.
@@ -1830,7 +1845,7 @@ in
         # children take their effort from `delegation.reasoning_effort` above.
         # Session-scoped /reasoning --session always wins for that session.
         reasoning_overrides = {
-          "muse-ember-1.1-free" = "medium";
+          "subq-savant-1.4-free" = "high";
           "deepseek-flash" = "medium";
           "deepseek-v4.1-flash" = "medium";
           "claude-haiku-5-5" = "high";
