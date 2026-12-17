@@ -19,6 +19,19 @@ let
     }
   '';
 
+  # Forward the client's Host to the upstream instead of letting Caddy
+  # rewrite it. When the upstream transport has TLS, Caddy sets Host to the
+  # upstream host:port so it matches the TLS SNI; upstreams that build
+  # absolute redirects from Host (TrueNAS nginx answers 302 to /ui/ at the
+  # address it was reached on) then send the browser to the raw IP instead
+  # of the name it typed. {hostport} is the client's Host verbatim,
+  # including any port ({host} would drop it).
+  mkProxy = upstream: ''
+    reverse_proxy ${upstream} {
+      header_up Host {hostport}
+    }
+  '';
+
   # Generate config based on protocol type
   mkConfig = { protocol, upstream, pathRewrite, extraRoutes }:
     let
@@ -26,20 +39,21 @@ let
         route {
           @rewrite path ${rewrite}*
           redir @rewrite ${rewrite} permanent
-          reverse_proxy ${upstream}
+          ${mkProxy upstream}
         }
       '';
       mkHttp = rewrite:
         if rewrite != null && rewrite != "" then ''
           ${mkRoute rewrite}
         '' else ''
-          reverse_proxy ${upstream}
+          ${mkProxy upstream}
         '';
       mkHttps = rewrite:
         if rewrite != null && rewrite != "" then ''
           ${mkRoute rewrite}
         '' else ''
           reverse_proxy ${upstream} {
+            header_up Host {hostport}
             transport http {
               tls
               tls_insecure_skip_verify
