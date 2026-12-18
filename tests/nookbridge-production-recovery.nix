@@ -113,25 +113,38 @@ in
       # sops-nix decrypts regular secrets from the setupSecrets activation
       # script. Generate this boot's identity and ciphertext immediately
       # before that script, so neither decryptable material nor the identity is
-      # present in the store. The runtime paths are reset with /run on reboot.
+      # present in the store. The runtime paths are reset with /run on reboot,
+      # so the generated pair is also kept in a test-only persistent directory
+      # and reused after a reboot (a production sops secret likewise persists
+      # across reboots); without that, a reboot would rotate the database key
+      # and strand the encrypted bundle for a reason unrelated to the lock.
       system.activationScripts.nookbridge-sops-fixture = lib.stringAfter [ "etc" ] ''
         set -eu
         umask 077
         runtime_dir=/run/nookbridge-sops
+        persist_dir=/var/lib/nookbridge-sops-fixture
         age_key="$runtime_dir/age-key.txt"
         secret="$runtime_dir/secret.yaml"
         plain="$runtime_dir/plain.yaml"
         ${pkgs.coreutils}/bin/install -d -m 0700 -o root -g root "$runtime_dir"
-        ${pkgs.coreutils}/bin/rm -f -- "$age_key" "$secret" "$plain"
-        ${pkgs.age}/bin/age-keygen -o "$age_key" 2>/dev/null
-        ${pkgs.coreutils}/bin/chmod 0400 "$age_key"
-        recipient="$(${pkgs.age}/bin/age-keygen -y "$age_key")"
-        db_key="$(${pkgs.coreutils}/bin/od -An -N32 -tx1 /dev/urandom | ${pkgs.coreutils}/bin/tr -d ' \n')"
-        ${pkgs.coreutils}/bin/printf 'nookbridge-db-key: %s\n' "$db_key" > "$plain"
-        ${pkgs.sops}/bin/sops --encrypt --age "$recipient" \
-          --input-type yaml --output-type yaml "$plain" > "$secret"
-        ${pkgs.coreutils}/bin/rm -f -- "$plain"
-        ${pkgs.coreutils}/bin/chmod 0400 "$secret"
+        if test -s "$persist_dir/age-key.txt" && test -s "$persist_dir/secret.yaml"; then
+          ${pkgs.coreutils}/bin/install -m 0400 -o root -g root "$persist_dir/age-key.txt" "$age_key"
+          ${pkgs.coreutils}/bin/install -m 0400 -o root -g root "$persist_dir/secret.yaml" "$secret"
+        else
+          ${pkgs.coreutils}/bin/rm -f -- "$age_key" "$secret" "$plain"
+          ${pkgs.age}/bin/age-keygen -o "$age_key" 2>/dev/null
+          ${pkgs.coreutils}/bin/chmod 0400 "$age_key"
+          recipient="$(${pkgs.age}/bin/age-keygen -y "$age_key")"
+          db_key="$(${pkgs.coreutils}/bin/od -An -N32 -tx1 /dev/urandom | ${pkgs.coreutils}/bin/tr -d ' \n')"
+          ${pkgs.coreutils}/bin/printf 'nookbridge-db-key: %s\n' "$db_key" > "$plain"
+          ${pkgs.sops}/bin/sops --encrypt --age "$recipient" \
+            --input-type yaml --output-type yaml "$plain" > "$secret"
+          ${pkgs.coreutils}/bin/rm -f -- "$plain"
+          ${pkgs.coreutils}/bin/chmod 0400 "$secret"
+          ${pkgs.coreutils}/bin/install -d -m 0700 -o root -g root "$persist_dir"
+          ${pkgs.coreutils}/bin/install -m 0600 -o root -g root "$age_key" "$persist_dir/age-key.txt"
+          ${pkgs.coreutils}/bin/install -m 0600 -o root -g root "$secret" "$persist_dir/secret.yaml"
+        fi
       '';
       system.activationScripts.setupSecrets.deps = [ "nookbridge-sops-fixture" ];
       environment.systemPackages = [ pkgs.nodejs_22 pkgs.python3 ];
@@ -157,11 +170,14 @@ in
       stateJson = builtins.toJSON stateDir;
       socketJson = builtins.toJSON socketPath;
       nookctlJson = builtins.toJSON "${nookbridge}/bin/nookctl";
+      healthJson = builtins.toJSON "${nookbridge}/bin/nookbridge-health";
+      nookdJson = builtins.toJSON "${nookbridge}/bin/nookd";
     in
     ''
       import json
       import re
       import shlex
+      import time
 
       STATE = ${stateJson}
       SOCKET = ${socketJson}
@@ -169,6 +185,9 @@ in
       OPTIONAL = ${optionalJson}
       MEMBERS = ${membersJson}
       NOOKCTL = ${nookctlJson}
+      HEALTH = ${healthJson}
+      NOOKD = ${nookdJson}
+      LOCK = STATE + "/nookbridge.lock"
       CLEAN = "/run/nookbridge-g2-clean"
       SHAPE = "/run/nookbridge-g2-shape"
       SECRET_SOURCE = "/run/secrets/nookbridge-db-key"
@@ -243,6 +262,45 @@ in
           wait_until(
               "test -f " + shlex.quote(STATE + "/nookbridge.lock"),
               "real nookd did not hold the production lock",
+          )
+
+      def require_healthy(label):
+          wait_until(
+              shlex.quote(HEALTH) + " --socket " + shlex.quote(SOCKET),
+              label,
+          )
+
+      def nrestarts():
+          return int(machine.succeed(
+              "systemctl show -p NRestarts --value nookd.service"
+          ).strip())
+
+      def journal_cursor():
+          rc, output = machine.execute(
+              "journalctl -u nookd.service --no-pager --show-cursor -n 0"
+          )
+          assert rc == 0, (rc, output)
+          cursors = [
+              line.split(":", 1)[1].strip()
+              for line in output.splitlines()
+              if line.startswith("-- cursor:")
+          ]
+          assert cursors, (output, diagnostics("no journal cursor"))
+          return cursors[-1]
+
+      def assert_reclaimed_journal(label, cursor):
+          rc, journal = machine.execute(
+              "journalctl -u nookd.service --no-pager -o cat --after-cursor "
+              + shlex.quote(cursor)
+          )
+          assert rc == 0, (label, rc, journal)
+          assert "startup.lock.stale_reclaimed" in journal, (
+              label + ": no stale-lock reclaim in journal since cursor",
+              diagnostics(label),
+          )
+          assert "runtime startup failed" not in journal, (
+              label + ": startup failure in journal since cursor",
+              diagnostics(label),
           )
 
       def assert_secret_absent(command, label):
@@ -669,6 +727,161 @@ in
               "real upstream log initializer did not create its encrypted member",
           )
           require_members()
+
+      # Real-startup lock scenarios (#370): exercise the unchanged production
+      # unit and ExecStart against stale-lock leftovers. The daemon is healthy
+      # here with a materialised bundle; every subtest ends healthy (or, for
+      # the clean-stop subtest, stopped with no lock) so the recovery flow
+      # below continues from the same state it always did.
+      with subtest("SIGKILL stale lock is reclaimed on restart"):
+          cursor = journal_cursor()
+          restarts_before = nrestarts()
+          machine.succeed("systemctl kill -s SIGKILL nookd.service")
+          wait_started()
+          require_healthy("nookd did not become healthy after SIGKILL")
+          restarts_after = nrestarts()
+          assert restarts_before < restarts_after <= restarts_before + 2, (
+              restarts_before,
+              restarts_after,
+              diagnostics("restart count climbed after SIGKILL"),
+          )
+          assert_reclaimed_journal("SIGKILL stale lock", cursor)
+
+      with subtest("aged empty lock is reclaimed"):
+          cursor = journal_cursor()
+          machine.succeed("systemctl stop nookd.service")
+          wait_stopped()
+          machine.succeed(
+              "runuser -u nookbridge -- touch -- " + shlex.quote(LOCK)
+              + " && chmod 0600 " + shlex.quote(LOCK)
+              + " && touch -d '60 seconds ago' -- " + shlex.quote(LOCK)
+          )
+          machine.succeed("systemctl start nookd.service")
+          wait_started()
+          require_healthy("nookd did not become healthy after aged empty lock")
+          assert_reclaimed_journal("aged empty lock", cursor)
+
+      with subtest("aged reclaim-gate residue beside a stale lock is reclaimed"):
+          cursor = journal_cursor()
+          machine.succeed("systemctl stop nookd.service")
+          wait_stopped()
+          machine.succeed(
+              "runuser -u nookbridge -- touch -- " + shlex.quote(LOCK)
+              + " && chmod 0600 " + shlex.quote(LOCK)
+              + " && touch -d '60 seconds ago' -- " + shlex.quote(LOCK)
+              + " && install -d -m 0700 -o nookbridge -g nookbridge "
+              + shlex.quote(LOCK + ".reclaim")
+              + " && touch -d '60 seconds ago' -- " + shlex.quote(LOCK + ".reclaim")
+          )
+          machine.succeed("systemctl start nookd.service")
+          wait_started()
+          require_healthy("nookd did not become healthy after gate residue")
+          assert_reclaimed_journal("aged reclaim-gate residue", cursor)
+
+      with subtest("legacy pre-boot lock reclaims after crash-restart"):
+          # The outage shape: a pre-v2 bare-PID lock whose mtime predates the
+          # new boot. crash()+start() is a power-loss restart with the same
+          # disk (a fresh kernel boot ID); machine.reboot() would need
+          # allow_reboot at the initial start_all() and a graceful guest
+          # shutdown, which is neither available here nor as harsh. The sops
+          # fixture above persists across these restarts, so the bundle still
+          # decrypts and only the lock decides startup.
+          #
+          # Own-PID attempt: first crash-restart with a clean stop (no lock
+          # planted) to observe the PID nookd receives on a fresh boot, then
+          # plant a legacy lock naming THAT PID and crash-restart again. If
+          # the second starter's PID equals the planted one, the own-PID
+          # path (a legacy lock naming the starter itself) is genuinely
+          # exercised and asserted below. If the fresh-boot PID is not
+          # deterministic across the two boots, log the mismatch and continue
+          # as a pre-boot legacy-lock scenario only; the own-PID predation
+          # boundary (±2 s tolerance) is covered by the NookBridge unit tests
+          # (stage-1 stale-lock recovery), not by this VM.
+          def crash_restart(label):
+              machine.crash()
+              machine.start()
+              try:
+                  machine.wait_for_unit("multi-user.target", timeout=180)
+              except Exception as exc:
+                  raise AssertionError(diagnostics(label)) from exc
+              wait_started()
+
+          machine.succeed("systemctl stop nookd.service")
+          wait_stopped()
+          crash_restart("VM did not reach multi-user.target after observation crash-restart")
+          require_healthy("nookd did not become healthy after observation crash-restart")
+          fresh_pid = machine.succeed(
+              "systemctl show -p MainPID --value nookd.service"
+          ).strip()
+          assert fresh_pid.isdigit() and fresh_pid != "0", fresh_pid
+          cursor = journal_cursor()
+          machine.succeed("systemctl stop nookd.service")
+          wait_stopped()
+          machine.succeed(
+              "printf '%s\\n' " + shlex.quote(fresh_pid)
+              + " > " + shlex.quote(LOCK)
+              + " && chown nookbridge:nookbridge-clients " + shlex.quote(LOCK)
+              + " && chmod 0600 " + shlex.quote(LOCK)
+          )
+          crash_restart("VM did not reach multi-user.target after crash-restart")
+          require_healthy("nookd did not become healthy after crash-restart")
+          starter_pid = machine.succeed(
+              "systemctl show -p MainPID --value nookd.service"
+          ).strip()
+          if starter_pid == fresh_pid:
+              print(
+                  "own-PID path exercised: planted legacy PID " + fresh_pid
+                  + " == starter PID after second crash-restart"
+              )
+          else:
+              print(
+                  "own-PID path skipped: planted legacy PID " + fresh_pid
+                  + " != starter PID " + starter_pid
+                  + " after second crash-restart; exercising pre-boot legacy"
+                  + " reclaim only (own-PID predation covered by NookBridge unit tests)"
+              )
+          assert_reclaimed_journal(
+              "legacy pre-boot lock (planted PID " + fresh_pid
+              + ", starter PID " + starter_pid + ")",
+              cursor,
+          )
+
+      with subtest("second instance refuses with exit 78 while the unit stays healthy"):
+          machine.succeed(
+              "systemd-run --quiet --unit=nookbridge-g2-rival.service "
+              "--uid=nookbridge --gid=nookbridge-clients "
+              "--property=WorkingDirectory=" + shlex.quote(STATE) + " "
+              "--setenv=HOME=" + shlex.quote(STATE) + " "
+              "--setenv=NOOKBRIDGE_STATE_DIR=" + shlex.quote(STATE) + " "
+              "--property=LoadCredential=nookbridge-db-key:"
+              + shlex.quote(SECRET_SOURCE) + " "
+              "--property=LoadCredential=nookbridge-settings:/etc/nookbridge/settings.json "
+              "--property=TimeoutStartSec=1min "
+              + shlex.quote(NOOKD) + " --config /etc/nookbridge/service.json"
+          )
+          wait_until(
+              "test \"$(systemctl is-active nookbridge-g2-rival.service)\" = failed",
+              "second nookd instance did not exit",
+          )
+          rival_code = machine.succeed(
+              "systemctl show -p ExecMainStatus --value nookbridge-g2-rival.service"
+          ).strip()
+          assert rival_code == "78", (
+              rival_code,
+              diagnostics("second nookd instance did not refuse with exit 78"),
+          )
+          machine.succeed("systemctl reset-failed nookbridge-g2-rival.service")
+          require_healthy("unit did not stay healthy after second-instance refusal")
+
+      with subtest("clean stop is bounded and releases the lock"):
+          stop_started = time.monotonic()
+          machine.succeed("systemctl stop nookd.service")
+          stop_elapsed = time.monotonic() - stop_started
+          assert stop_elapsed < 15, (
+              "clean stop took " + str(stop_elapsed) + "s",
+              diagnostics("clean stop exceeded its bound"),
+          )
+          wait_stopped()
 
       machine.succeed("systemctl stop nookd.service")
       wait_stopped()

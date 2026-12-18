@@ -48,7 +48,32 @@
       inputs.home-manager.follows = "home-manager";
     };
 
-    # Pinned to NookBridge main at 0f194a4. The range carries #368 and
+    # Pinned to NookBridge main at 3c1769a. The change an operator will
+    # feel is #371 (fixes #370): nookd now reclaims a stale
+    # single-instance lock left by an unclean stop (SIGKILL, OOM or a
+    # container/host stop), instead of exiting 78 forever. The lock
+    # records the kernel boot ID and process start time, and a start is
+    # refused only while that exact process is alive in this boot.
+    #
+    # Legacy, empty, corrupt and reclaim-gate leftovers follow one
+    # staleness rule (pre-boot, predating the holder by more than 2 s,
+    # or older than 5 s), and every error leans toward refusing.
+    # SIGTERM shutdown is bounded at ~10 s (≤ ~11 s worst case), under
+    # the unit's 15 s TimeoutStopSec, so a normal stop always releases
+    # the lock.
+    #
+    # On-disk: the lock file format changes to v2 JSON. Rollback note: a
+    # pre-#371 build refuses ANY existing lock file, so roll back only
+    # after a clean stop, or remove the lock by hand.
+    #
+    # `package.json`'s only change is a new test script, so dependencies
+    # and `package-lock.json` are unchanged, `npmDepsHash` is unchanged
+    # and `packages/nookbridge.nix` needs no edit; the bin map is
+    # unchanged. There is no option, unit or Hermes setting change, and
+    # the service-configuration schema, read-policy allowlists and
+    # socket permissions are unchanged.
+    #
+    # Earlier pin 0f194a4: The range carries #368 and
     # #369. What an operator will feel today: nothing. The 262,144-byte
     # write bound still binds first, so no write outcome changes.
     #
@@ -698,7 +723,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=0f194a43b566ef1a5ecef823cb349b168dc0a154";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=3c1769abf321c2ed662a191be0ece8a9746c3452";
       flake = false;
     };
 
