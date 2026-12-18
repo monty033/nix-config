@@ -1,0 +1,188 @@
+# $ ansible-playbook playbooks/host_pbs2.yml
+#
+# Manages the PBS 4 container running on TrueNAS (Incus): apt, packages,
+# timezone, static network, Tailscale presence and the PBS datastore/job
+# configuration. Token secrets and sync remotes are NOT here - they carry
+# credentials and are handled out of band (vault / cutover steps).
+
+- name: CONFIGURE PROXMOX BACKUP SERVER CONTAINER (TRUENAS)
+  hosts: pbs2
+  become: yes
+  vars:
+    ansible_user: "{{ primary_user }}"
+    pbs_ip: "{{ ip }}"
+    pbs_net_gateway: "{{ pbs_gateway | default('192.168.86.1') }}"
+    pbs_net_dns: "{{ pbs_dns | default(['192.168.86.101', '192.168.86.102']) }}"
+    pbs_datastore: pbs
+    pbs_datastore_path: /mnt/scratch/ds
+    pbs_timezone: America/New_York
+    pbs_prune_keep_daily: 7
+    pbs_prune_keep_weekly: 4
+    pbs_prune_keep_monthly: 4
+    pbs_verify_schedule: "02:00"
+
+  handlers:
+    - name: reload systemd-networkd
+      ansible.builtin.command: networkctl reload
+      changed_when: true
+    - name: reconfigure eth0
+      ansible.builtin.command: networkctl reconfigure eth0
+      changed_when: true
+
+  tasks:
+    - name: UPDATE SYSTEM
+      include_tasks: tasks/update_system.yml
+
+    - name: INSTALL PBS REPOSITORY KEY
+      ansible.builtin.get_url:
+        url: https://enterprise.proxmox.com/debian/proxmox-release-trixie.gpg
+        dest: /etc/apt/trusted.gpg.d/proxmox-release-trixie.gpg
+        mode: "0644"
+
+    - name: INSTALL PBS NO-SUBSCRIPTION REPOSITORY
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/pbs-no-subscription.sources
+        mode: "0644"
+        content: |
+          Types: deb
+          URIs: http://download.proxmox.com/debian/pbs
+          Suites: trixie
+          Components: pbs-no-subscription
+          Signed-By: /etc/apt/trusted.gpg.d/proxmox-release-trixie.gpg
+
+    - name: REMOVE PBS ENTERPRISE REPOSITORY
+      ansible.builtin.file:
+        path: /etc/apt/sources.list.d/pbs-enterprise.sources
+        state: absent
+
+    - name: INSTALL TAILSCALE REPOSITORY KEY
+      ansible.builtin.get_url:
+        url: https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg
+        dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+        mode: "0644"
+
+    - name: INSTALL TAILSCALE REPOSITORY
+      ansible.builtin.get_url:
+        url: https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list
+        dest: /etc/apt/sources.list.d/tailscale.list
+        mode: "0644"
+
+    - name: INSTALL PACKAGES
+      ansible.builtin.apt:
+        name:
+          - proxmox-backup-server
+          - tailscale
+          - openssh-server
+          - sudo
+          - gnupg2
+          - ca-certificates
+          - curl
+          - wget
+          - tmux
+        state: present
+        update_cache: true
+
+    - name: SET TIMEZONE
+      community.general.timezone:
+        name: "{{ pbs_timezone }}"
+
+    - name: CONFIGURE STATIC NETWORK
+      ansible.builtin.copy:
+        dest: /etc/systemd/network/10-eth0.network
+        mode: "0644"
+        content: |
+          [Match]
+          Name=eth0
+
+          [Network]
+          Address={{ pbs_ip }}/24
+          Gateway={{ pbs_net_gateway }}
+          {% for dns in pbs_net_dns %}
+          DNS={{ dns }}
+          {% endfor %}
+      notify:
+        - reload systemd-networkd
+        - reconfigure eth0
+
+    - name: REMOVE DHCP NETWORK UNIT
+      ansible.builtin.file:
+        path: /etc/systemd/network/eth0.network
+        state: absent
+      notify:
+        - reload systemd-networkd
+        - reconfigure eth0
+
+    - name: ENABLE SYSTEMD-NETWORKD
+      ansible.builtin.service:
+        name: systemd-networkd
+        state: started
+        enabled: true
+
+    - name: ENABLE TAILSCALED
+      ansible.builtin.service:
+        name: tailscaled
+        state: started
+        enabled: true
+
+    - name: READ TAILSCALE ADDRESS
+      ansible.builtin.command: tailscale ip -4
+      register: tailscale_ip
+      changed_when: false
+      check_mode: false
+      failed_when: tailscale_ip.rc != 0
+
+    - name: VERIFY TAILSCALE IS AUTHENTICATED
+      ansible.builtin.assert:
+        that: tailscale_ip.stdout is match('^100\.')
+        fail_msg: "tailscaled is running but not authenticated; run 'tailscale up' once by hand."
+
+    - name: CONFIGURE PBS DATASTORE
+      ansible.builtin.copy:
+        dest: /etc/proxmox-backup/datastore.cfg
+        mode: "0640"
+        content: |
+          datastore: {{ pbs_datastore }}
+          	gc-schedule daily
+          	path {{ pbs_datastore_path }}
+      register: pbs_datastore_cfg
+
+    - name: CONFIGURE PBS PRUNE JOB
+      ansible.builtin.copy:
+        dest: /etc/proxmox-backup/prune.cfg
+        mode: "0640"
+        content: |
+          prune: default-{{ pbs_datastore }}
+          	keep-daily {{ pbs_prune_keep_daily }}
+          	keep-monthly {{ pbs_prune_keep_monthly }}
+          	keep-weekly {{ pbs_prune_keep_weekly }}
+          	schedule daily
+          	store {{ pbs_datastore }}
+      register: pbs_prune_cfg
+
+    - name: CONFIGURE PBS VERIFY JOB
+      ansible.builtin.copy:
+        dest: /etc/proxmox-backup/verification.cfg
+        mode: "0640"
+        content: |
+          verification: verify-{{ pbs_datastore }}
+          	ignore-verified true
+          	outdated-after 30
+          	schedule {{ pbs_verify_schedule }}
+          	store {{ pbs_datastore }}
+      register: pbs_verify_cfg
+
+    - name: RESTART PBS PROXY WHEN CONFIG CHANGED
+      ansible.builtin.service:
+        name: proxmox-backup-proxy
+        state: restarted
+      when: >-
+        (pbs_datastore_cfg is changed) or (pbs_prune_cfg is changed) or (pbs_verify_cfg is changed)
+
+    - name: ENABLE PBS SERVICES
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - proxmox-backup-proxy
+        - proxmox-backup
