@@ -53,7 +53,9 @@
     name: artis3n.tailscale.machine
   vars:
     #tailscale_args: "{{ ts_args | default('') }} --ssh --reset"
-    tailscale_args: "{{ ts_args | default('') }} --reset --force-reauth --ssh"
+    # --accept-risk=lose-ssh: when Ansible connects over Tailscale SSH, `tailscale up`
+    # aborts ("aborted, no changes made") unless the possible SSH loss is acknowledged.
+    tailscale_args: "{{ ts_args | default('') }} --reset --force-reauth --ssh --accept-risk=lose-ssh"
   when: ansible_virtualization_role != "host"
 
 - name: Install and Setup Tailscale for virtualization hosts
@@ -61,5 +63,5 @@
     name: artis3n.tailscale.machine
   vars:
    # tailscale_args: "{{ ts_args | default('') }} --ssh --accept-dns=false --reset"
-    tailscale_args: "{{ ts_args | default('') }} --accept-dns=false --reset --force-reauth --ssh"
+    tailscale_args: "{{ ts_args | default('') }} --accept-dns=false --reset --force-reauth --ssh --accept-risk=lose-ssh"
   when: ansible_virtualization_role == "host"
