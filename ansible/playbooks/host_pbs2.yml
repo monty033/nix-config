@@ -60,23 +60,10 @@
         path: /etc/apt/sources.list.d/pbs-enterprise.sources
         state: absent
 
-    - name: INSTALL TAILSCALE REPOSITORY KEY
-      ansible.builtin.get_url:
-        url: https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg
-        dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
-        mode: "0644"
-
-    - name: INSTALL TAILSCALE REPOSITORY
-      ansible.builtin.get_url:
-        url: https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list
-        dest: /etc/apt/sources.list.d/tailscale.list
-        mode: "0644"
-
     - name: INSTALL PACKAGES
       ansible.builtin.apt:
         name:
           - proxmox-backup-server
-          - tailscale
           - openssh-server
           - sudo
           - gnupg2
