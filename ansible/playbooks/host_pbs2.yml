@@ -33,6 +33,11 @@
     - name: UPDATE SYSTEM
       include_tasks: tasks/update_system.yml
 
+    - name: TAILSCALE
+      include_tasks: tasks/install_and_setup_tailscale.yml
+      vars:
+        ts_args: "--accept-dns=false"
+
     - name: INSTALL PBS REPOSITORY KEY
       ansible.builtin.get_url:
         url: https://enterprise.proxmox.com/debian/proxmox-release-trixie.gpg
