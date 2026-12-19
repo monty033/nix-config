@@ -105,6 +105,24 @@
         state: started
         enabled: true
 
+    # TrueNAS 27 runs containers on libvirt, which cannot pass /dev/net/tun in,
+    # so tailscaled runs in userspace networking mode here.
+    - name: CONFIGURE TAILSCALED USERSPACE NETWORKING
+      ansible.builtin.copy:
+        dest: /etc/default/tailscaled
+        mode: "0644"
+        content: |
+          PORT="41641"
+          FLAGS="--tun=userspace-networking"
+      register: tailscaled_defaults
+
+    - name: RESTART TAILSCALED AFTER CONFIG CHANGE
+      ansible.builtin.systemd:
+        name: tailscaled
+        state: restarted
+        daemon_reload: true
+      when: tailscaled_defaults is changed
+
     - name: ENABLE TAILSCALED
       ansible.builtin.service:
         name: tailscaled
