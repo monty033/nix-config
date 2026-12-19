@@ -11,17 +11,21 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from nix_pr import (  # noqa: E402
+    CommandError,
     NixPrError,
     Repository,
     _rendered_config_paths,
     _requires_second_review,
+    _run_nix_validation,
     _run_rendered_config_validation,
+    _run_subprocess,
     _second_review_check,
     content_fingerprint,
     fork_owner,
@@ -449,6 +453,98 @@ class RenderedConfigGateTests(unittest.TestCase):
         self.assertEqual(len(checks), 1)
         self.assertEqual(checks[0]["status"], "no-validator")
         self.assertEqual(checks[0]["files"], ["hosts/demo/other/settings.yml"])
+
+
+class SubprocessDecodingTests(unittest.TestCase):
+    """Build logs can carry raw bytes; nix-pr must not crash decoding them."""
+
+    def test_non_utf8_output_is_replaced_not_raised(self) -> None:
+        completed = _run_subprocess(
+            ["sh", "-c", "printf 'ok\\n'; printf '\\213\\n' >&2"],
+            cwd=Path("/"),
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0)
+        self.assertEqual(completed.stdout, "ok\n")
+        self.assertIn("\ufffd", completed.stderr)
+        self.assertIsInstance(completed.stderr, str)
+
+    def test_failure_still_raises_with_decoded_stderr(self) -> None:
+        with self.assertRaises(CommandError) as raised:
+            _run_subprocess(
+                ["sh", "-c", "printf '\\213bad\\n' >&2; exit 1"],
+                cwd=Path("/"),
+            )
+        self.assertEqual(raised.exception.returncode, 1)
+        self.assertIn("\ufffd", raised.exception.stderr)
+
+    def test_input_text_is_still_forwarded(self) -> None:
+        completed = _run_subprocess(
+            ["sh", "-c", "cat"], cwd=Path("/"), input_text="hello\n", check=False
+        )
+        self.assertEqual(completed.stdout, "hello\n")
+
+
+class ImpureHostSelectionTests(unittest.TestCase):
+    """rescue bakes in a host file at eval time, so it must be evaluated --impure."""
+
+    def setUp(self) -> None:
+        self.repo_fixture = TemporaryGitRepository()
+        self.repo = Repository(self.repo_fixture.path)
+        (self.repo_fixture.path / "flake.nix").write_text("{}", encoding="utf-8")
+        (self.repo_fixture.path / "hosts" / "rescue").mkdir(parents=True)
+        (self.repo_fixture.path / "hosts" / "rescue" / "configuration.nix").write_text(
+            "{}", encoding="utf-8"
+        )
+        (self.repo_fixture.path / "hosts" / "demo").mkdir()
+        (self.repo_fixture.path / "hosts" / "demo" / "configuration.nix").write_text(
+            "{}", encoding="utf-8"
+        )
+        self.commands: list[list[str]] = []
+
+    def tearDown(self) -> None:
+        self.repo_fixture.close()
+
+    def _run(self) -> None:
+        self.repo.runner = self._record  # type: ignore[attr-defined]
+        _run_nix_validation(
+            self.repo,
+            ["hosts/rescue/configuration.nix"],
+            hosts=["rescue", "demo"],
+            all_hosts=False,
+        )
+
+    def _record(self, command, **kwargs):  # noqa: ANN001
+        self.commands.append(list(command))
+        return subprocess.CompletedProcess(list(command), 0, "", "")
+
+    def test_rescue_is_evaluated_impurely_and_others_purely(self) -> None:
+        with mock.patch("nix_pr._host_key_readable", return_value=True):
+            self._run()
+        evals = [c for c in self.commands if "eval" in c]
+        builds = [c for c in self.commands if "build" in c]
+        self.assertEqual(len(evals), 2)
+        self.assertEqual(len(builds), 2)
+        rescue_evals = [c for c in evals if any("rescue" in a for a in c)]
+        demo_evals = [c for c in evals if any("demo" in a for a in c)]
+        self.assertTrue(rescue_evals and all("--impure" in c for c in rescue_evals))
+        self.assertTrue(demo_evals and all("--impure" not in c for c in demo_evals))
+        rescue_builds = [c for c in builds if any("rescue" in a for a in c)]
+        self.assertTrue(rescue_builds and all("--impure" in c for c in rescue_builds))
+
+    def test_rescue_is_skipped_when_the_key_is_not_readable(self) -> None:
+        with mock.patch("nix_pr._host_key_readable", return_value=False):
+            checks = _run_nix_validation(
+                self.repo,
+                ["hosts/rescue/configuration.nix"],
+                hosts=["rescue"],
+                all_hosts=False,
+            )
+        host_checks = [c for c in checks if "host" in c]
+        self.assertEqual(len(host_checks), 1)
+        self.assertEqual(host_checks[0]["status"], "skipped")
+        self.assertIn("not readable", host_checks[0]["reason"])
+        self.assertEqual([c for c in self.commands if "eval" in c or "build" in c], [])
 
 
 if __name__ == "__main__":
