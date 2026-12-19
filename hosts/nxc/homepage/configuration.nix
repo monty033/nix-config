@@ -294,6 +294,9 @@ in
               widget = {
                 type = "truenas";
                 url = "https://truenas.montycasa.net";
+                # TrueNAS 27 removes the REST API; version 2 makes homepage's proxy
+                # use the WebSocket API (api/current) instead of REST api/v2.0.
+                version = 2;
                 key = "{{HOMEPAGE_VAR_TRUENAS_API_KEY}}";
                 nasType = "scale";
               };
