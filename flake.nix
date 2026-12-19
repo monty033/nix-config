@@ -48,6 +48,48 @@
       inputs.home-manager.follows = "home-manager";
     };
 
+    # Pinned to NookBridge main at badcaa5. The range carries #372 and #373.
+    #
+    # What an operator and Hermes will feel from #372: a note whose Markdown
+    # is over 64 KiB now reaches the model as an outline plus pages of at
+    # most 32 KiB, through new optional `notesnook_get_note` fields (`page`,
+    # `section`, `integrityToken`, `handle`). A note at or under 64 KiB is
+    # returned byte for byte as before. A large note's first read can answer
+    # `preparing` with a handle to poll: the probe answers `oversize` and the
+    # fetch continues in the background. `nook-mcp` keeps a memory-only cache
+    # (64 MiB, 8 notes, a 10 min idle TTL, a 60 min absolute TTL, never on
+    # disk). Before every cached page it makes a metadata-only `notes.get`
+    # check (`metadataOnly: true`, a new optional daemon flag): it reads no
+    # note content for a note that names its content row; for the rare note
+    # with no contentId, the lock rule uses the same by-note lookup as before
+    # #373, as main did. That check is what stops the next page after a lock,
+    # deny or delete. The MCP stdio buffer rises to 32 MiB.
+    #
+    # From #373: negotiated reads rise from 1 MiB to 4 MiB, measured on the
+    # row as Notesnook syncs it. Reads and write pre-reads no longer trigger
+    # core's block-id rewrite for notes that name a content row. A note span
+    # that kills the projection worker is fingerprinted (an in-memory
+    # SHA-256, at most 1,024 entries, 24 h) and refused on repeat, so one bad
+    # note cannot trip the breaker for every read. Plain-div and table spans
+    # over 2 MiB, and lists over 150,000 items, are refused up front.
+    #
+    # Known limits at 4 MiB: notes made of very many tiny blocks, or deeply
+    # nested, exceed the 30 s read deadline and answer `unavailable`.
+    #
+    # Writes and admission: the write bounds and admission are unchanged;
+    # write pre-reads now read raw first, so an over-bound row is refused in
+    # milliseconds without the rewrite; and one refusal code changed: a 4 MiB
+    # tiny-type append answers `unsupported_content` where it was
+    # `sync_failed`.
+    #
+    # `package.json` and `package-lock.json` are unchanged across the two
+    # pins, so `npmDepsHash` is unchanged and `packages/nookbridge.nix`
+    # needs no edit; the bin map is unchanged and no new bin or entry file
+    # appears. There is no option, unit or Hermes setting change, no
+    # method-set removal, and the service-configuration schema, read-policy
+    # allowlists and socket permissions are unchanged.
+    #
+    # Earlier pin 3c1769a:
     # Pinned to NookBridge main at 3c1769a. The change an operator will
     # feel is #371 (fixes #370): nookd now reclaims a stale
     # single-instance lock left by an unclean stop (SIGKILL, OOM or a
@@ -723,7 +765,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=3c1769abf321c2ed662a191be0ece8a9746c3452";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=badcaa5232bb8d32dac203082f963f2e9b2a4fa0";
       flake = false;
     };
 
