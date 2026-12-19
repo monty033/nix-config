@@ -1037,6 +1037,16 @@
       modules = commonModules ++ [ ./hosts/nxc/frigate ];
     };
 
+    # The Frigate VM arriving on Stark (Proxmox VM 142). Same service as the
+    # frigate LXC above, but a q35/OVMF VM with the Coral passed through.
+    nixosConfigurations.frigate-vm = nixpkgs.lib.nixosSystem {
+      specialArgs = { inherit inputs; };
+      modules = commonModules ++ [
+        disko.nixosModules.disko
+        ./hosts/nxc/frigate-vm
+      ];
+    };
+
     ## paperless-ngx ##
     nixosConfigurations.paperless-ngx = nixpkgs.lib.nixosSystem {
       specialArgs = { inherit inputs; };

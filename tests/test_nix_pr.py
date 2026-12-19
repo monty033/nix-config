@@ -377,6 +377,35 @@ class RenderedConfigGateTests(unittest.TestCase):
             "ghcr.io/blakeblackshear/frigate:9.9.9",
         )
 
+    def test_frigate_image_is_read_from_a_shared_module(self) -> None:
+        """The service may live in a module imported by configuration.nix."""
+        host_dir = Path(self.repo_fixture.path) / "hosts" / "demo" / "frigate"
+        host_dir.mkdir(parents=True)
+        (host_dir / "configuration.nix").write_text(
+            "{\n  imports = [ ./frigate-service.nix ];\n}\n", encoding="utf-8"
+        )
+        (host_dir / "frigate-service.nix").write_text(
+            '      image = "ghcr.io/blakeblackshear/frigate:9.9.9";\n', encoding="utf-8"
+        )
+        (host_dir / "frigate-config.yml").write_text("version: 9.9-0\n", encoding="utf-8")
+        self.assertEqual(
+            frigate_image(self.repo, "hosts/demo/frigate/frigate-config.yml"),
+            "ghcr.io/blakeblackshear/frigate:9.9.9",
+        )
+
+    def test_conflicting_image_references_are_rejected(self) -> None:
+        host_dir = Path(self.repo_fixture.path) / "hosts" / "demo" / "frigate"
+        host_dir.mkdir(parents=True)
+        (host_dir / "configuration.nix").write_text(
+            '      image = "ghcr.io/blakeblackshear/frigate:9.9.9";\n', encoding="utf-8"
+        )
+        (host_dir / "frigate-service.nix").write_text(
+            '      image = "ghcr.io/blakeblackshear/frigate:9.9.8";\n', encoding="utf-8"
+        )
+        (host_dir / "frigate-config.yml").write_text("version: 9.9-0\n", encoding="utf-8")
+        with self.assertRaises(NixPrError):
+            frigate_image(self.repo, "hosts/demo/frigate/frigate-config.yml")
+
     def test_missing_image_reference_is_reported(self) -> None:
         host_dir = Path(self.repo_fixture.path) / "hosts" / "demo" / "frigate"
         host_dir.mkdir(parents=True)

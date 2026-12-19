@@ -650,7 +650,11 @@ def render_config_placeholders(text: str) -> str:
     placeholder this does not know how to render is an error rather than a
     silent upload of real secret material.
     """
-    rendered = PLACEHOLDER.sub(lambda match: "dummy-" + match.group(1).lower(), text)
+    # Non-secret placeholders must render to values the schema accepts, so a
+    # detector enum never sees a dummy string.
+    rendered = text.replace("{FRIGATE_DETECTOR_TYPE}", "cpu")
+    rendered = rendered.replace("{FRIGATE_DETECTOR_DEVICE}", "")
+    rendered = PLACEHOLDER.sub(lambda match: "dummy-" + match.group(1).lower(), rendered)
     leftover = ANY_PLACEHOLDER.search(rendered)
     if leftover:
         raise NixPrError(
@@ -661,17 +665,29 @@ def render_config_placeholders(text: str) -> str:
 
 
 def frigate_image(repo: Repository, relative: str) -> str:
-    """Read the pinned image from the configuration.nix beside the config file."""
-    config_path = (repo.root / relative).parent / "configuration.nix"
+    """Read the pinned image from the Frigate Nix sources beside the config file.
+
+    The service (and its image pin) may live in the host's configuration.nix or
+    in a shared module imported by it, so every .nix file in the same directory
+    is searched and exactly one image reference must be found.
+    """
+    host_dir = (repo.root / relative).parent
+    config_path = host_dir / "configuration.nix"
     if not config_path.is_file():
         raise NixPrError(f"no configuration.nix beside {relative}: {config_path}")
-    match = re.search(
-        r'image\s*=\s*"(ghcr\.io/blakeblackshear/frigate:[^"]+)"',
-        config_path.read_text(encoding="utf-8"),
-    )
-    if not match:
-        raise NixPrError(f"cannot find the frigate image reference in {config_path}")
-    image = match.group(1)
+    matches = set()
+    for source in sorted(host_dir.glob("*.nix")):
+        matches.update(
+            re.findall(
+                r'image\s*=\s*"(ghcr\.io/blakeblackshear/frigate:[^"]+)"',
+                source.read_text(encoding="utf-8"),
+            )
+        )
+    if not matches:
+        raise NixPrError(f"cannot find the frigate image reference in {host_dir}")
+    if len(matches) > 1:
+        raise NixPrError(f"conflicting frigate image references in {host_dir}: {sorted(matches)}")
+    image = matches.pop()
     # This value is interpolated into a root shell command on the target host,
     # so anything outside a container reference is rejected rather than quoted.
     if not SAFE_IMAGE.match(image):
