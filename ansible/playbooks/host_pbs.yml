@@ -15,6 +15,7 @@
     pbs_net_dns: "{{ pbs_dns | default(['192.168.86.101', '192.168.86.102']) }}"
     pbs_datastore: pbs
     pbs_datastore_path: /mnt/scratch/ds
+    pbs_hostname: pbs
     pbs_timezone: America/New_York
     pbs_prune_keep_daily: 7
     pbs_prune_keep_weekly: 4
@@ -72,6 +73,21 @@
     - name: SET TIMEZONE
       community.general.timezone:
         name: "{{ pbs_timezone }}"
+
+    # The TrueNAS instance name must not leak into the guest: the container came
+    # back as pbs-2 after a NAS reboot once. /etc/hostname is authoritative.
+    - name: PIN GUEST HOSTNAME
+      ansible.builtin.hostname:
+        name: "{{ pbs_hostname }}"
+        use: systemd
+
+    # The hostname module never touches /etc/hosts; keep the canonical line in
+    # step so a stale instance name cannot survive a restart.
+    - name: PIN HOSTNAME IN /etc/hosts
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '^127\.0\.1\.1\s'
+        line: "127.0.1.1\t{{ pbs_hostname }}"
 
     - name: CONFIGURE STATIC NETWORK
       ansible.builtin.copy:
