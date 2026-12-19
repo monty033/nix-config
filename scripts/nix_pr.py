@@ -33,6 +33,21 @@ EXPECTED_ORIGIN = "patrick/nix-config"
 FORK_HOST = "git.montycasa.net"
 FORK_REPO = "nix-config"
 REMOTE_BASE = "master"
+# Hosts whose configuration cannot be evaluated purely (they read host files
+# such as /etc/sops/age/keys.txt at eval time). rescue is built --impure on
+# purpose: see scripts/rescue/rescue-static-check.sh.
+IMPURE_HOSTS = frozenset({"rescue"})
+# The host file those impure hosts bake in at eval time.
+IMPURE_HOST_KEY = "/etc/sops/age/keys.txt"
+
+
+def _host_key_readable() -> bool:
+    try:
+        with open(IMPURE_HOST_KEY, "rb") as handle:
+            handle.read(1)
+    except OSError:
+        return False
+    return True
 
 
 class NixPrError(RuntimeError):
@@ -61,17 +76,22 @@ def _run_subprocess(
     input_text: str | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
+    # Build logs are not guaranteed to be UTF-8 (compilers emit raw bytes),
+    # so capture bytes and decode leniently instead of letting text=True raise.
     completed = subprocess.run(
         list(command),
         cwd=cwd,
-        input=input_text,
-        text=True,
+        input=input_text.encode() if input_text is not None else None,
         capture_output=True,
         check=False,
     )
+    stdout = completed.stdout.decode("utf-8", errors="replace")
+    stderr = completed.stderr.decode("utf-8", errors="replace")
     if check and completed.returncode:
-        raise CommandError(command, completed.returncode, completed.stderr)
-    return completed
+        raise CommandError(command, completed.returncode, stderr)
+    return subprocess.CompletedProcess(
+        completed.args, completed.returncode, stdout, stderr
+    )
 
 
 class Repository:
@@ -570,9 +590,25 @@ def _run_nix_validation(
         checks.append({"name": "nix-parse", "path": relative, "status": "passed"})
     for host in selected_hosts:
         flake_target = f".#nixosConfigurations.{host}.config.system.build.toplevel"
-        repo.run(["nix", "eval", "--json", "--no-write-lock-file", f"{flake_target}.drvPath"])
+        # rescue reads the host's age key at eval time (see
+        # scripts/rescue/rescue-static-check.sh, which evaluates it --impure),
+        # so pure evaluation cannot build it. When the key is not readable by
+        # this user, record the skip instead of failing the gate.
+        impure = host in IMPURE_HOSTS
+        if impure and not _host_key_readable():
+            checks.append(
+                {
+                    "name": "nix-eval",
+                    "host": host,
+                    "status": "skipped",
+                    "reason": f"{IMPURE_HOST_KEY} not readable; build {host} as root",
+                }
+            )
+            continue
+        impure_args = ["--impure"] if impure else []
+        repo.run(["nix", "eval", "--json", "--no-write-lock-file", *impure_args, f"{flake_target}.drvPath"])
         checks.append({"name": "nix-eval", "host": host, "status": "passed"})
-        repo.run(["nix", "build", "--no-link", "--print-build-logs", "--no-write-lock-file", flake_target])
+        repo.run(["nix", "build", "--no-link", "--print-build-logs", "--no-write-lock-file", *impure_args, flake_target])
         checks.append({"name": "nix-build", "host": host, "status": "passed"})
     return checks
 
