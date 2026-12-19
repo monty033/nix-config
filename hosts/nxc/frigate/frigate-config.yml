@@ -21,9 +21,12 @@ database:
 
 detectors:
   ov:
-    type: openvino
-    device: GPU
+    type: {FRIGATE_DETECTOR_TYPE}
+    device: {FRIGATE_DETECTOR_DEVICE}
 
+# Rendered only for the openvino detector: this is an OpenVINO model and the
+# root model: block applies to every detector type, so a cpu/edgetpu detector
+# must fall back to its own bundled tflite model and input size.
 model:
   path: /openvino-model/ssdlite_mobilenet_v2.xml
   width: 300
