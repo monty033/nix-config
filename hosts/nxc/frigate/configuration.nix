@@ -18,6 +18,9 @@
     type = "openvino";
     device = "GPU";
   };
+  extra-services.frigate.hwaccel = "preset-intel-qsv-h264";
+  # Same identity the LXC has always used; the VM must not share it.
+  extra-services.frigate.mqttClientId = "frigate";
 
   extra-services.tailscale = {
     enable = true;

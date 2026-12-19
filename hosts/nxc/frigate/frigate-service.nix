@@ -13,6 +13,19 @@
       description = "Detector device; null renders no device line.";
     };
   };
+  # Hardware video decoding is host-specific: the LXC has the Intel iGPU (QSV),
+  # a VM without one must decode in software.
+  options.extra-services.frigate.hwaccel = lib.mkOption {
+    type = lib.types.str;
+    default = "";
+    description = "Frigate hwaccel_args value; empty removes the line.";
+  };
+  # Both instances publish to the same broker, so each needs its own client id
+  # or they disconnect each other in a loop.
+  options.extra-services.frigate.mqttClientId = lib.mkOption {
+    type = lib.types.str;
+    description = "MQTT client id for this Frigate instance.";
+  };
 
   config = {
 
@@ -104,6 +117,8 @@
     systemd.services.podman-frigate = {
       # Detector values for the config template (rendered like the secrets).
       environment.FRIGATE_DETECTOR_TYPE = config.extra-services.frigate.detector.type;
+      environment.FRIGATE_HWACCEL = config.extra-services.frigate.hwaccel;
+      environment.FRIGATE_MQTT_CLIENT_ID = config.extra-services.frigate.mqttClientId;
       environment.FRIGATE_DETECTOR_DEVICE =
         if config.extra-services.frigate.detector.device == null
         then ""
@@ -133,6 +148,7 @@
           -e "s/{FRIGATE_CAMERA_PASSWORD}/$(escape_sed "$FRIGATE_CAMERA_PASSWORD")/g" \
           -e "s/{FRIGATE_KIOSK_PASSWORD}/$(escape_sed "$FRIGATE_KIOSK_PASSWORD")/g" \
           -e "s/{FRIGATE_DETECTOR_TYPE}/$FRIGATE_DETECTOR_TYPE/g" \
+          -e "s/{FRIGATE_MQTT_CLIENT_ID}/$(escape_sed "$FRIGATE_MQTT_CLIENT_ID")/g" \
           -e "s/{FRIGATE_DETECTOR_DEVICE}/$(escape_sed "$FRIGATE_DETECTOR_DEVICE")/g" \
           ${./frigate-config.yml} > /run/frigate-config/config.yml
         # A detector with no device (cpu) must not leave an empty device line.
@@ -142,6 +158,14 @@
         # edgetpu detector must use its own bundled tflite model and input size.
         if [ "$FRIGATE_DETECTOR_TYPE" != openvino ]; then
           ${pkgs.gnused}/bin/sed -i -e '/^model:/,/^[^ ]/{/^model:/d; /^  /d}' /run/frigate-config/config.yml
+        fi
+        # hwaccel_args is host-specific; with no value the whole ffmpeg block is
+        # removed (an empty ffmpeg: mapping parses as null and crashes Frigate's
+        # ffmpeg path helper), which means software decoding.
+        if [ -z "$FRIGATE_HWACCEL" ]; then
+          ${pkgs.gnused}/bin/sed -i -e '/^ffmpeg:/,/^[^ ]/{/^ffmpeg:/d; /^  /d}' /run/frigate-config/config.yml
+        else
+          ${pkgs.gnused}/bin/sed -i -e "s|^  hwaccel_args: .*|  hwaccel_args: $(escape_sed "$FRIGATE_HWACCEL")|" /run/frigate-config/config.yml
         fi
       '';
 
@@ -224,6 +248,21 @@
         done
       '';
     };
+
+    # The container runs as root, but the tmpfiles rules that create its data
+    # and model-cache directories name this user, and nothing declared it, so
+    # tmpfiles failed with "Unknown user" and the container could not start.
+    # The uid is pinned because dynamic allocation gave it the same id as
+    # systemd-oom; 993 is free on both hosts, and existing data keeps its
+    # current numeric ownership (the container does not depend on it).
+    users.users.frigate = {
+      isSystemUser = true;
+      uid = 993;
+      group = "frigate";
+      home = "/var/lib/frigate";
+      description = "Frigate NVR user";
+    };
+    users.groups.frigate = {};
 
     hardware.intelGpu = {
       enable = lib.mkDefault true;

@@ -11,6 +11,7 @@ mqtt:
   host: 192.168.86.100
   port: 1883
   user: homeassistant
+  client_id: "{FRIGATE_MQTT_CLIENT_ID}"
   password: "{FRIGATE_MQTT_PASSWORD}"
 
 auth:

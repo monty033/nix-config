@@ -51,6 +51,9 @@
     type = "cpu";
     device = null;
   };
+  # No iGPU in the VM: software decoding (the shared default removes the QSV line).
+  # Its own MQTT client id so it cannot kick the LXC off the shared broker.
+  extra-services.frigate.mqttClientId = "frigate-vm";
 
   extra-services.tailscale = {
     enable = true;
