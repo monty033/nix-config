@@ -3253,8 +3253,39 @@ if __name__ == "__main__":
     # tmux-share grants read access to the monitored admin transcript only
     # (/run/tmux-share/admin.log). It carries no socket access — services.tmux-share
     # below explains why, and the module adds this account to the group itself.
-    extraGroups = [ "nookbridge-clients" ];
+    #
+    # systemd-journal is read-only access to every unit's journal, which this
+    # account needs to diagnose host services it operates. It is a read grant
+    # only: service control is the polkit rule below, not this group.
+    extraGroups = [ "nookbridge-clients" "systemd-journal" ];
   };
+
+  # The agent operates exactly two host units (the Signal client daemon and the
+  # Nookbridge daemon) and otherwise stays a sandboxed client. Authorization is
+  # a polkit rule rather than a sudo rule on purpose: sudo is setuid root and
+  # cannot elevate inside the hermes-agent unit, which runs with
+  # NoNewPrivileges=true (a property worth keeping). Polkit needs no
+  # privilege escalation in this path -- systemd(1) asks polkitd over the
+  # system bus -- so the agent keeps that hardening and still gets a scoped
+  # lifecycle grant. The rule matches on unit AND verb: any other unit, any
+  # other verb, and the manager-wide methods fall through to the stock
+  # auth_admin policy and stay denied.
+  security.polkit.enable = true;
+  security.polkit.extraConfig = ''
+    polkit.addRule(function(action, subject) {
+      if (action.id != "org.freedesktop.systemd1.manage-units")
+        return polkit.Result.NOT_HANDLED;
+      if (subject.user != "hermes")
+        return polkit.Result.NOT_HANDLED;
+      var unit = action.lookup("unit");
+      var verb = action.lookup("verb");
+      var units = [ "signal-cli-daemon.service", "nookd.service" ];
+      var verbs = [ "start", "stop", "restart", "try-restart", "reset-failed" ];
+      if (units.indexOf(unit) >= 0 && verbs.indexOf(verb) >= 0)
+        return polkit.Result.YES;
+      return polkit.Result.NOT_HANDLED;
+    });
+  '';
 
   assertions = [
     {
