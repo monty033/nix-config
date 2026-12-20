@@ -48,6 +48,23 @@
       inputs.home-manager.follows = "home-manager";
     };
 
+    # Pinned to NookBridge main at b7d8457. The change an operator and
+    # Hermes will feel is #374: it fixes the #372 regression in which every
+    # `notesnook_get_note` of a note whose Markdown is over 64 KiB answered
+    # `service_unavailable` (edits to such notes failed too, since they need
+    # a read first), because `nook-mcp`'s decoder rejected the daemon's
+    # `contentStatus: "metadata"` per-page check answer. The decoder now
+    # accepts it only in the exact no-content shape; content reads fail
+    # closed if one ever reaches them. A new end-to-end test drives the real
+    # daemon and the real MCP server.
+    #
+    # No option, unit, Hermes setting, schema, read policy or socket change.
+    # `package.json` and `package-lock.json` are unchanged across the two
+    # pins, so `npmDepsHash` is unchanged and `packages/nookbridge.nix`
+    # needs no edit; the bin map is unchanged and no new bin or entry file
+    # appears.
+    #
+    # Earlier pin badcaa5:
     # Pinned to NookBridge main at badcaa5. The range carries #372 and #373.
     #
     # What an operator and Hermes will feel from #372: a note whose Markdown
@@ -765,7 +782,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=badcaa5232bb8d32dac203082f963f2e9b2a4fa0";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=b7d84573fa504fe1c84909eda7701d7b7debdf6d";
       flake = false;
     };
 
