@@ -3290,8 +3290,12 @@ if __name__ == "__main__":
         export SYSCONFIG_DEPLOY_GATE=${./files/sysconfig-deploy-gate.py}
         exec ${pkgs.bash}/bin/bash ${./files/sysconfig-deploy.sh} "$@"
       ''}";
-      path = with pkgs; [ git nix coreutils findutils gnutar gnused python3 ];
     };
+    # `path` is a SERVICE attribute, not a serviceConfig one: inside
+    # serviceConfig systemd ignores it as an unknown key and the runner dies
+    # with "git: command not found" (status 127). Same placement as the
+    # rescue-ISO unit above.
+    path = with pkgs; [ git nix coreutils findutils gnutar gnused python3 ];
   };
   systemd.paths.sysconfig-deploy = {
     wantedBy = [ "multi-user.target" ];
