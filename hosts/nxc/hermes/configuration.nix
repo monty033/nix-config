@@ -3353,6 +3353,22 @@ if __name__ == "__main__":
     });
   '';
 
+  # The agent unit runs with ProtectSystem=strict, so everything outside
+  # /var/lib/hermes is read-only to it -- including the trigger directories of
+  # the root-owned helper units. Without these two entries the trigger design
+  # is inert: the rescue ISO build and the nix-config deploy can only be
+  # started by hand. Only the `in` directories are opened (the build, mirror
+  # and output trees stay root's), and the directories are mode 1733
+  # root-owned: the agent can create entries there but cannot list, read,
+  # rename or replace root's, and the sticky bit stops it removing anything it
+  # did not create. It can create any name, but only `request` means anything
+  # to the units, and the deploy runner refuses a symlinked trigger -- `rm` and
+  # `mv` in the unit act on the link itself, never on its target.
+  systemd.services.hermes-agent.serviceConfig.ReadWritePaths = [
+    "/var/lib/rescue/in"
+    "/var/lib/sysconfig/in"
+  ];
+
   assertions = [
     {
       # Both routes matter: extraGroups on the user, and explicit group members.
