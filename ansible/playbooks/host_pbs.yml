@@ -14,7 +14,7 @@
     pbs_net_gateway: "{{ pbs_gateway | default('192.168.86.1') }}"
     pbs_net_dns: "{{ pbs_dns | default(['192.168.86.101', '192.168.86.102']) }}"
     pbs_datastore: pbs
-    pbs_datastore_path: /mnt/scratch/ds
+    pbs_datastore_path: /mnt/pbs/datastore
     pbs_hostname: pbs
     pbs_timezone: America/New_York
     pbs_prune_keep_daily: 7
