@@ -3252,7 +3252,10 @@ if __name__ == "__main__":
   # without Patrick's explicit decision.
   systemd.services.sysconfig-deploy = {
     description = "Deploy merged nix-config master to this host";
-    wantedBy = [ "multi-user.target" ];
+    # NOT wantedBy: this unit only ever runs from its path unit when the
+    # trigger appears. As a wanted unit it also ran on every activation
+    # (including the rebuild that fixed it), found no trigger and failed the
+    # switch -- a failed unit must mean a real problem, not "nothing to do".
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     environment = {

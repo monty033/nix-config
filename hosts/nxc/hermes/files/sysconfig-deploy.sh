@@ -49,7 +49,10 @@ install -d -m 0700 -o root -g root "$state/build"
 install -d -m 1733 -o root -g root "$state/in"
 trap finish EXIT
 
-[ -e "$state/in/request" ] || { echo "sysconfig-deploy: no trigger" >&2; exit 1; }
+# Started by systemd.paths.sysconfig-deploy when the trigger appears, so an
+# absent trigger is a skip (exit 1 would mark the unit failed, and a failed
+# unit must mean a real problem).
+[ -e "$state/in/request" ] || { echo "sysconfig-deploy: no trigger, nothing to do" >&2; exit 0; }
 
 # A fresh root-owned home keeps the build away from any inherited nix.conf.
 home=$build/home
