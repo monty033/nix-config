@@ -18,8 +18,8 @@
     pbs_hostname: pbs
     pbs_timezone: America/New_York
     pbs_prune_keep_daily: 7
-    pbs_prune_keep_weekly: 4
-    pbs_prune_keep_monthly: 4
+    pbs_prune_keep_weekly: 2
+    pbs_prune_keep_monthly: 2
     pbs_verify_schedule: "02:00"
 
   handlers:
