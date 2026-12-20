@@ -77,7 +77,9 @@ tip=$(git --git-dir="$mirror" rev-parse refs/remotes/origin/master)
 
 # The gate: refuses with one reason line on stdout. It gets the tip and the
 # root-owned mirror, so it can check the merge's parents against the PR.
-if ! verdict=$("$gate" "$tip" "$mirror"); then
+# The gate is a store .py (mode 0444), so it runs through the interpreter that
+# is on this unit's PATH -- invoking it directly is "Permission denied".
+if ! verdict=$(python3 "$gate" "$tip" "$mirror"); then
   echo "sysconfig-deploy: $verdict" >&2
   # The reason goes to a plain text file, not into JSON: it is a fixed
   # message from the gate, and hand-rolled JSON escaping is how a status
