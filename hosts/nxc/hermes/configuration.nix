@@ -3279,10 +3279,13 @@ if __name__ == "__main__":
       # mid-switch when other units get restarted along the way.
       RemainAfterExit = true;
       # The runner is a store script: the deploy logic cannot be edited at
-      # runtime, and the gate it calls is a store copy too.
+      # runtime, and the gate it calls is a store copy too. The runner is
+      # EXECUTED through bash on purpose: a plain .sh file in the store is mode
+      # 0444, so naming it directly in ExecStart fails with status 126
+      # (permission denied) -- the first deployed version did exactly that.
       ExecStart = "${pkgs.writeShellScript "sysconfig-deploy" ''
         export SYSCONFIG_DEPLOY_GATE=${./files/sysconfig-deploy-gate.py}
-        exec ${./files/sysconfig-deploy.sh} "$@"
+        exec ${pkgs.bash}/bin/bash ${./files/sysconfig-deploy.sh} "$@"
       ''}";
       path = with pkgs; [ git nix coreutils findutils gnutar gnused python3 ];
     };
