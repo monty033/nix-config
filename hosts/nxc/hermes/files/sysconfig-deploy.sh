@@ -51,7 +51,12 @@ trap finish EXIT
 
 # Started by systemd.paths.sysconfig-deploy when the trigger appears, so an
 # absent trigger is a skip (exit 1 would mark the unit failed, and a failed
-# unit must mean a real problem).
+# unit must mean a real problem). A symlink is refused: the trigger dir is
+# agent-writable, so the trigger must be a real file, not a link to one.
+if [ -L "$state/in/request" ]; then
+  echo "sysconfig-deploy: refusing a symlinked trigger" >&2
+  exit 1
+fi
 [ -e "$state/in/request" ] || { echo "sysconfig-deploy: no trigger, nothing to do" >&2; exit 0; }
 
 # A fresh root-owned home keeps the build away from any inherited nix.conf.
