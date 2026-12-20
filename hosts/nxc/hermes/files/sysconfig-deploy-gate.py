@@ -89,12 +89,18 @@ def main():
             print("refuse: pull request carries no head commit")
             return 1
         try:
-            parents = subprocess.run(
-                ["git", "--git-dir=" + mirror, "rev-list", "--parents", "-n", "1", tip],
-                check=True, capture_output=True, text=True, timeout=30).stdout.split()
+            # cat-file, not rev-list: the mirror is a --depth=1 shallow clone,
+            # and rev-list hides the parents of a shallow tip (grafts). The
+            # raw commit object still carries them, and reading it is the only
+            # check that works in the mirror the unit actually builds.
+            raw = subprocess.run(
+                ["git", "--git-dir=" + mirror, "cat-file", "-p", tip],
+                check=True, capture_output=True, text=True, timeout=30).stdout
         except Exception as exc:  # noqa: BLE001 - never leak exception text
             print("refuse: mirror unreadable (" + type(exc).__name__ + ")")
             return 1
+        parents = [tip] + [line.split()[1] for line in raw.splitlines()
+                           if line.startswith("parent ")]
         # A merge commit has exactly two parents: master's previous tip and
         # the PR head. A squash merge has one parent and carries no record of
         # the reviewed head, so it is refused rather than waved through.
