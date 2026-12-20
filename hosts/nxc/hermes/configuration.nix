@@ -2803,6 +2803,12 @@ if __name__ == "__main__":
     "d /var/lib/rescue/build 0700 root root -"
     "d /var/lib/rescue/out 0755 root root -"
     "d /var/lib/rescue/in 1733 root root -"
+    # nix-config deploy state, same shape: the agent may only create the
+    # trigger; the mirror, the build tree and the switch stay root's.
+    "d /var/lib/sysconfig 0755 root root -"
+    "d /var/lib/sysconfig/build 0700 root root -"
+    "d /var/lib/sysconfig/out 0755 root root -"
+    "d /var/lib/sysconfig/in 1733 root root -"
     "r /var/lib/hermes/scripts/bernie"
     "L+ /var/lib/hermes/scripts/dns_migration - - - - ${hermes-scripts}/dns_migration"
     # The provider-quota quick command resolves its renderer as graph.sh beside
@@ -3230,6 +3236,60 @@ if __name__ == "__main__":
   systemd.paths.rescue-iso-build = {
     wantedBy = [ "multi-user.target" ];
     pathConfig.PathExists = "/var/lib/rescue/in/request";
+  };
+
+  # --- nix-config deploy runner ---------------------------------------------
+  # Deploys the merged tip of nix-config master to this host. The agent's only
+  # input is the trigger file: it drops /var/lib/sysconfig/in/request and
+  # nothing else reaches the build. The unit fetches the tip itself, runs the
+  # gate (see files/sysconfig-deploy-gate.py), builds the toplevel and switches
+  # with fixed arguments. Outcome lands in /var/lib/sysconfig/out/status.json
+  # (and last-refusal.txt when the gate refuses), both readable by the agent.
+  #
+  # This unit is the whole point of the trust boundary: the content it builds
+  # is whatever master holds, and the gate is what keeps that from being
+  # something the agent could push on its own. Do not widen the gate's sets
+  # without Patrick's explicit decision.
+  systemd.services.sysconfig-deploy = {
+    description = "Deploy merged nix-config master to this host";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    environment = {
+      GIT_CONFIG_NOSYSTEM = "1";
+      GIT_CONFIG_GLOBAL = "/dev/null";
+      GIT_TERMINAL_PROMPT = "0";
+    };
+    unitConfig = {
+      StartLimitIntervalSec = 300;
+      StartLimitBurst = 3;
+      # This unit runs switch-to-configuration inside itself. Same settings
+      # NixOS's own nixos-upgrade.service uses so the switch it runs cannot
+      # stop or restart the unit that is running it: the switch tool reads
+      # X-StopOnReconfiguration and X-StopOnRemoval from the unit.
+      X-StopOnReconfiguration = false;
+      X-StopOnRemoval = false;
+    };
+    restartIfChanged = false;
+    serviceConfig = {
+      Type = "oneshot";
+      User = "root";
+      TimeoutStartSec = 7200;
+      # A deploy restarts half the system; systemd must not tear it down
+      # mid-switch when other units get restarted along the way.
+      RemainAfterExit = true;
+      # The runner is a store script: the deploy logic cannot be edited at
+      # runtime, and the gate it calls is a store copy too.
+      ExecStart = "${pkgs.writeShellScript "sysconfig-deploy" ''
+        export SYSCONFIG_DEPLOY_GATE=${./files/sysconfig-deploy-gate.py}
+        exec ${./files/sysconfig-deploy.sh} "$@"
+      ''}";
+      path = with pkgs; [ git nix coreutils findutils gnutar gnused python3 ];
+    };
+  };
+  systemd.paths.sysconfig-deploy = {
+    wantedBy = [ "multi-user.target" ];
+    pathConfig.PathExists = "/var/lib/sysconfig/in/request";
   };
 
   # A prior generation may have left the legacy timer active even after its
