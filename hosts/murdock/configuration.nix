@@ -107,6 +107,13 @@ in
     extraModprobeConfig = ''
       options i915 enable_guc=3
       options bluetooth disable_ertm=1
+
+      # Suspend/resume reliability (mirrors tesseract; AX201 uses iwlwifi/iwlmvm).
+      # power_save off avoids WiFi firmware/driver hangs across S3/S4 resume.
+      options iwlwifi power_save=0
+      options iwlmvm power_scheme=1
+      # Keep btusb autosuspend off; autosuspend has been implicated in flaky resume.
+      options btusb enable_autosuspend=0
     '';
   };
 
@@ -115,6 +122,7 @@ in
     networkmanager = {
       enable = true;
       wifi = {
+        powersave = false; # Disabled for reliable resume (matches tesseract).
         scanRandMacAddress = true;
       };
       unmanaged = [ ];
