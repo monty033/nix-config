@@ -48,6 +48,21 @@
       inputs.home-manager.follows = "home-manager";
     };
 
+    # Pinned to NookBridge main at 782f54c. The change felt is #376: it
+    # completes the #372/#374 paging fix. Since #372, the metadata-only
+    # per-page check answered `service_unavailable` in production because
+    # the daemon's MCP-socket runtime was never given the lock reader (only
+    # the operator socket was), so no note over 64 KiB could be read or
+    # edited through Hermes. nookd now forwards it. A new test boots the
+    # daemon through its production startup path over the real core.
+    #
+    # No option, unit, Hermes setting, schema, read policy or socket change.
+    # `package.json` and `package-lock.json` are unchanged across the two
+    # pins, so `npmDepsHash` is unchanged and `packages/nookbridge.nix`
+    # needs no edit; the bin map is unchanged. The VM test was not rerun:
+    # this change touches no startup locking or packaging.
+    #
+    # Earlier pin b7d8457:
     # Pinned to NookBridge main at b7d8457. The change an operator and
     # Hermes will feel is #374: it fixes the #372 regression in which every
     # `notesnook_get_note` of a note whose Markdown is over 64 KiB answered
@@ -782,7 +797,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=b7d84573fa504fe1c84909eda7701d7b7debdf6d";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=782f54cf8371d070dc189397c5a2952fa1f47bf5";
       flake = false;
     };
 
