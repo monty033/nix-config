@@ -1110,18 +1110,15 @@
     };
 
     ## frigate ##
+    # As of the 2026-12-22 cutover, `frigate` is the NixOS VM on Stark
+    # (Proxmox VM 142) with the Coral passed through. The LXC definition is kept
+    # under hosts/nxc/frigate-lxc for rollback until CT 116 is destroyed
+    # (frigate-stark-vm plan S33); it is no longer a nixosConfiguration.
     nixosConfigurations.frigate = nixpkgs.lib.nixosSystem {
-      specialArgs = { inherit inputs; };
-      modules = commonModules ++ [ ./hosts/nxc/frigate ];
-    };
-
-    # The Frigate VM arriving on Stark (Proxmox VM 142). Same service as the
-    # frigate LXC above, but a q35/OVMF VM with the Coral passed through.
-    nixosConfigurations.frigate-vm = nixpkgs.lib.nixosSystem {
       specialArgs = { inherit inputs; };
       modules = commonModules ++ [
         disko.nixosModules.disko
-        ./hosts/nxc/frigate-vm
+        ./hosts/nxc/frigate
       ];
     };
 

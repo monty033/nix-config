@@ -113,7 +113,7 @@ go2rtc:
       - rtsp://admin:{FRIGATE_CAMERA_PASSWORD}@192.168.10.52:554/cam/realmonitor?channel=1&subtype=0
       - "ffmpeg:nursery#audio=opus"
     elegoo_cc2_chamber:
-      - "ffmpeg:http://192.168.20.20:8080/#video=h264#hardware=vaapi"
+      - "ffmpeg:http://192.168.20.20:8080/#video=h264"
 
 cameras:
   front_door:
