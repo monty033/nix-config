@@ -46,10 +46,11 @@
 
   # Frigate on this VM: no iGPU here, so the LXC's OpenVINO detector does not
   # apply and the detector is chosen through the shared service option.
-  # Switch to 'edgetpu' when the Coral is installed (Monday window).
+  # The Coral Edge TPU (PCIe, /dev/apex_0) is passed through from Stark and is
+  # the only detector on this host.
   extra-services.frigate.detector = {
-    type = "cpu";
-    device = null;
+    type = "edgetpu";
+    device = "pci";
   };
   # No iGPU in the VM: software decoding (the shared default removes the QSV line).
   # Its own MQTT client id so it cannot kick the LXC off the shared broker.
