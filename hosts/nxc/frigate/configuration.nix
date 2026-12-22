@@ -51,6 +51,7 @@
   extra-services.frigate.detector = {
     type = "edgetpu";
     device = "pci";
+    plusModelId = "4baafd19abf44858bc418a5302cc85d4"; # Frigate+ yolov9s base model
   };
   # No iGPU in the VM: software decoding (the shared default removes the QSV line).
   # Same MQTT client id the LXC always used, so the HA integration and the
