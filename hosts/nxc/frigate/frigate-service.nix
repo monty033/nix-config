@@ -89,6 +89,15 @@
           "--device=/dev/dri/card0:/dev/dri/card0"
           "--group-add=${toString config.hardware.intelGpu.renderGid}"
           "--group-add=${toString config.hardware.intelGpu.videoGid}"
+        ]
+        # Give the Coral Edge TPU to the container only on hosts configured
+        # for Coral PCIe (hardware.coral.pcie.enable loads gasket and installs
+        # the apex udev rule). Podman refuses a container whose --device path
+        # is missing, so an unconfigured host must not get the flag. The node
+        # is root:coral (MODE 0660); the container runs as root, which reaches
+        # it by DAC override, so no group-add is needed today.
+        ++ lib.optionals config.hardware.coral.pcie.enable [
+          "--device=/dev/apex_0:/dev/apex_0"
         ];
 
         volumes = [
