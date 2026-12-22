@@ -743,6 +743,12 @@ let
   claudeSubscriptionDirectsdkPlugin =
     pkgs.runCommand "claude-subscription-directsdk-hermes-plugin" { } ''
       cp -r ${hermesOfficialPluginsSrc}/claude-subscription-directsdk $out
+      chmod -R u+w $out
+      # Opus 5.6 is not in the pinned upstream catalog yet (main checked
+      # 2026-12-21): without a pinned entry it has no declared 1M window and no
+      # picker row. Insert it ahead of 5.5 so the route is reproducible.
+      sed -i "s|^    'claude-opus-5-5': 1_000_000,|    'claude-opus-5-6': 1_000_000,\n&|" $out/model_catalog.py
+      grep -q "'claude-opus-5-6': 1_000_000," $out/model_catalog.py
       chmod -R a+rX $out
     '';
   # Hermes' sealed venv does not include external plugin packages. Keep the
@@ -1449,7 +1455,7 @@ in
         aliases = {
           haiku = "claude-subscription-directsdk-experimental/claude-haiku-5-5";
           sonnet = "claude-subscription-directsdk-experimental/claude-sonnet-5-5";
-          opus = "claude-subscription-directsdk-experimental/claude-opus-5-5[1m]";
+          opus = "claude-subscription-directsdk-experimental/claude-opus-5-6[1m]";
           mm = "minimax/MiniMax-M3.1-Flash";
           # The conversation default before the free-route models. `/model flash`
           # moves the current session back to it without a rebuild; it does NOT
@@ -1850,6 +1856,7 @@ in
           "deepseek-v4.1-flash" = "medium";
           "claude-haiku-5-5" = "high";
           "claude-sonnet-5-5" = "medium";
+          "claude-opus-5-6[1m]" = "medium";
           "claude-opus-5-5[1m]" = "medium";
         };
         # Surface-aware verify-before-finish: ON for CLI/TUI/desktop/programmatic
