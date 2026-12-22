@@ -16,6 +16,25 @@
       include_tasks: tasks/install_and_setup_tailscale.yml
       vars:
         ts_args: "--advertise-routes={{tailscale_routes|default('192.168.86.0/24,192.168.10.0/24,192.168.20.0/24')}} --advertise-exit-node"
+    - name: INSTALL PVE NO-SUBSCRIPTION REPOSITORY
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/proxmox.sources
+        mode: "0644"
+        content: |
+          Types: deb
+          URIs: http://download.proxmox.com/debian/pve
+          Suites: trixie
+          Components: pve-no-subscription
+          Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+
+    - name: REMOVE PVE ENTERPRISE REPOSITORY
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/pve-enterprise.sources
+        - /etc/apt/sources.list.d/pve-enterprise.list
+
     - name: UPDATE SYSTEM
       include_tasks: tasks/update_system.yml
     - name: INSTALL PACKAGES
