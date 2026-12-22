@@ -857,6 +857,10 @@
       opencode-api = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/opencode-api.nix { };
       provider-usage-graph = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/provider-usage-graph.nix { };
       logseq-db = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/logseq-db.nix { };
+      # ser2net bridge image for the HA USB offload (packages/ser2net-bridge.nix).
+      # The TrueNAS compose template (packages/ser2net-bridge-compose.nix) is for a
+      # later phase; nothing renders it yet.
+      ser2net-bridge = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/ser2net-bridge.nix { };
       # Antigravity CLI carries an unfree licence, and `legacyPackages` above
       # defaults to allowUnfree = false, which makes the licence check fail
       # evaluation rather than the build. This instantiation permits it; hosts

@@ -1,0 +1,63 @@
+# ser2net bridge image for the HA USB offload.
+#
+# Built here in nix-config rather than hand-edited on the NAS, so the running
+# container digest is reproducible: a config change is a new image with a new
+# digest, and TrueNAS holds no hand-edited state that can drift.
+#
+# One image carries ser2net plus two baked configs (zigbee 6638, zwave 6639),
+# both disabled until their migration phase. The compose app runs two services
+# from the same image, each selecting its config with `command`.
+#
+# The accepter binds to one address, never 0.0.0.0: the bridge hands out raw
+# radio access (Z-Wave can drive locks), so `listenAddress` is the NAS LAN IP.
+# TODO before `enable: on`: restrict 6638/6639 to the HA VM as well - a router
+# ACL or a host firewall rule. TrueNAS SCALE has no persistent host firewall
+# the API manages, so that control must live outside this image.
+{ pkgs, lib }:
+let
+  mkConnectionYaml = { name, listenAddress, port, placeholder, baud ? "115200n81" }:
+    pkgs.writeText "ser2net-${name}.yaml" ''
+      %YAML 1.1
+      ---
+      connection: &${name}
+        accepter: tcp,${listenAddress},${toString port}
+        enable: off
+        options:
+          kickolduser: true
+          max-connections: 1
+        connector: serialdev,/dev/serial/by-id/${placeholder},${baud},local,nobreak
+    '';
+  zigbeeYaml = mkConnectionYaml {
+    name = "zigbee";
+    listenAddress = "192.168.86.99";
+    port = 6638;
+    placeholder = "PLACEHOLDER-CONBEE";
+  };
+  zwaveYaml = mkConnectionYaml {
+    name = "zwave";
+    listenAddress = "192.168.86.99";
+    port = 6639;
+    placeholder = "PLACEHOLDER-ZWAVE";
+  };
+in
+pkgs.dockerTools.buildLayeredImage {
+  # No tag: buildLayeredImage names the image after the derivation hash, so
+  # two different configs never share a tag. After `docker load` on the NAS,
+  # imageRef is that derivation-hash tag (ser2net-bridge:<hash>) - docker load
+  # gives an image ID but no RepoDigest, so a sha256: digest reference only
+  # works once the image is pushed to a registry (the Forgejo registry) and
+  # pulled from there.
+  name = "ser2net-bridge";
+  contents = [ pkgs.ser2net ];
+  config = {
+    # No Cmd on purpose: a compose service that forgets `command` must fail
+    # loudly (ser2net with no -c exits), not silently run the other radio's
+    # config.
+    Entrypoint = [ "${pkgs.ser2net}/bin/ser2net" "-d" "-u" ];
+  };
+  extraCommands = ''
+    mkdir -p etc/ser2net
+    cp ${zigbeeYaml} etc/ser2net/ser2net-zigbee.yaml
+    cp ${zwaveYaml} etc/ser2net/ser2net-zwave.yaml
+  '';
+}
