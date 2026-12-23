@@ -10,3 +10,7 @@ retired LXC definition.
 - No iGPU in the VM: OpenVINO/QSV acceleration is not available here. The
   Coral replaces the detector; video decode runs on the CPU until proved
   otherwise (see the decoder gate in the plan).
+- The detector loads a Frigate+ model (`plusModelId`). `/var/lib/frigate/model_cache`
+  holds it and is a persistent volume: a cold cache re-downloads it at first start,
+  which needs network and `PLUS_API_KEY` in `frigate-env`, with no fallback to the
+  bundled model. Keep it in the backup set.

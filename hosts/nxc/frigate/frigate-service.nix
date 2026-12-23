@@ -12,6 +12,16 @@
       default = null;
       description = "Detector device; null renders no device line.";
     };
+    # Frigate+ model id (the file name in /config/model_cache). Set it and the
+    # edgetpu detector loads that model instead of its bundled MobileDet; the
+    # model cache is a persistent volume, so the id only has to be downloaded
+    # once. A cold cache needs network and PLUS_API_KEY in frigate-env at first
+    # start, with no fallback to the bundled model, so keep model_cache backed up.
+    plusModelId = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Frigate+ model id for the edgetpu detector; null keeps the bundled model.";
+    };
   };
   # Hardware video decoding is host-specific: the LXC has the Intel iGPU (QSV),
   # a VM without one must decode in software.
@@ -36,6 +46,11 @@
         assertion = config.extra-services.frigate.detector.type != "openvino"
           || config.extra-services.frigate.detector.device != null;
         message = "The openvino Frigate detector needs a device (for example GPU).";
+      }
+      {
+        assertion = config.extra-services.frigate.detector.plusModelId == null
+          || config.extra-services.frigate.detector.type == "edgetpu";
+        message = "plusModelId is for the edgetpu Frigate detector only.";
       }
     ];
 
@@ -132,6 +147,10 @@
         if config.extra-services.frigate.detector.device == null
         then ""
         else config.extra-services.frigate.detector.device;
+      environment.FRIGATE_PLUS_MODEL_ID =
+        if config.extra-services.frigate.detector.plusModelId == null
+        then ""
+        else config.extra-services.frigate.detector.plusModelId;
       preStart = ''
         # Create config directory
         mkdir -p /run/frigate-config
@@ -167,6 +186,12 @@
         # edgetpu detector must use its own bundled tflite model and input size.
         if [ "$FRIGATE_DETECTOR_TYPE" != openvino ]; then
           ${pkgs.gnused}/bin/sed -i -e '/^model:/,/^[^ ]/{/^model:/d; /^  /d}' /run/frigate-config/config.yml
+        fi
+        # A Frigate+ model replaces the edgetpu detector's bundled model. The
+        # id resolves through the persistent model_cache volume; Frigate
+        # downloads it on first start using PLUS_API_KEY from frigate-env.
+        if [ -n "$FRIGATE_PLUS_MODEL_ID" ]; then
+          printf 'model:\n  path: plus://%s\n' "$FRIGATE_PLUS_MODEL_ID" >> /run/frigate-config/config.yml
         fi
         # hwaccel_args is host-specific; with no value the whole ffmpeg block is
         # removed (an empty ffmpeg: mapping parses as null and crashes Frigate's
