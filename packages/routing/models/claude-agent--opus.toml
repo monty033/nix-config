@@ -1,6 +1,6 @@
-id      = "claude-code/claude-opus-5-5[1m]"
+id      = "claude-agent/opus"
 variant = "high"
 tiers   = { plan = 1 }
 free    = false
-checked = 2026-12-07
+checked = 2026-12-23
 why     = "planning and architecture; confirm with Patrick before opening the session"

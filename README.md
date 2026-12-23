@@ -57,7 +57,7 @@ activation, which is why the wrapper refuses that verb. Note that Hermes'
 wrapper and Murdock's have the same name but different jobs — Murdock's connects
 by MagicDNS from the laptop.
 
-`opencode-server.service` declaratively loads OpenChamber Claude (`@openchamber/opencode-claude` 1.3.7), Goal (`opencode-goal-plugin` 1.2.0) and Usage Lens (`opencode-usage-lens` 0.1.0) from pinned Nix packages via `OPENCODE_CONFIG_CONTENT`. The Goal and Usage Lens packages are also in Murdock's profile: OpenCode v2 advertises their remote TUI components, and the local matching packages make those components available without a runtime npm fetch. Usage Lens is the `/usage-lens` page: it reads the server's SQLite database read-only on the server host and answers over RPC; the TUI half runs in the client's process. Claude's Agent SDK integration requires the Claude Code CLI on the Hermes service PATH; authentication remains the user's normal Claude CLI state. Review Goal's `verify-cmd` configuration before use: it runs a command to verify goal completion.
+`opencode-server.service` declaratively loads Goal (`opencode-goal-plugin` 1.2.0) and Usage Lens (`opencode-usage-lens` 0.1.0) from pinned Nix packages via `OPENCODE_CONFIG_CONTENT`. The Goal and Usage Lens packages are also in Murdock's profile: OpenCode v2 advertises their remote TUI components, and the local matching packages make those components available without a runtime npm fetch. Usage Lens is the `/usage-lens` page: it reads the server's SQLite database read-only on the server host and answers over RPC; the TUI half runs in the client's process. Claude models come from OpenCode's own `claude-agent` provider, which runs the Claude Code CLI on the Hermes service PATH (2.1.316 or newer, the version-check floor that provider enforces) and reads the user's normal Claude CLI login; the provider must be connected once with `opencode auth login claude-agent`. Review Goal's `verify-cmd` configuration before use: it runs a command to verify goal completion.
 
 Six agents are declared in the same config, on top of the untouched built-ins:
 `orchestrator` (Opus, primary) plans and verifies; `worker` (DeepSeek Flash,
@@ -122,10 +122,10 @@ rule never gets a chance to run.
 A session also stores its own model, and selecting an agent does not change that
 model; the agent's `model` only decides the first request of a session that has
 not picked one. The config therefore sets a root `model` as well
-(`claude-code/claude-opus-5-5[1m]`, the only Opus 5.5 id the Claude plugin
-publishes, so it has to match the catalog exactly). That root value governs every
+(`claude-agent/opus`, the alias the Claude Code CLI publishes for its newest
+Opus, so the id has to match the catalog exactly). That root value governs every
 session without an agent model of its own — including a hand-started `build`
-session from the TUI, the web UI or a raw API call, which now runs Opus 5.5 [1m]
+session from the TUI, the web UI or a raw API call, which now runs Opus
 by default rather than whatever was newest. Without it a fresh session landed on
 the newest available model, which is how the orchestrator spent a day running on
 DeepSeek while doing the work itself.
