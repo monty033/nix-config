@@ -38,7 +38,7 @@ in
     ./disk-config.nix
   ];
 
-  networking.hostName = "ollama-vm";
+  networking.hostName = "ollama";
 
   system.stateVersion = "26.05";
 
@@ -206,7 +206,7 @@ in
   networking.useNetworkd = true;
   systemd.network.networks."10-lan" = {
     matchConfig.MACAddress = "BC:24:11:0F:5A:24";
-    address = [ "192.168.86.124/24" ];
+    address = [ "192.168.86.113/24" ];
     routes = [ { Gateway = "192.168.86.1"; } ];
     networkConfig = {
       DHCP = "no";
