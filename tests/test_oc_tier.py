@@ -130,10 +130,10 @@ class ResolveTest(unittest.TestCase):
     def test_exhausted_quota_moves_to_next_candidate(self):
         exhausted = {"status": "ok", "windows": [{"name": "weekly", "remainingPercent": 4, "resetAtEdt": "Nov 4"}]}
         result = self.resolve(
-            [entry("opencode-go/one", "slice", 1), entry("claude-code/two", "slice", 2)],
-            {"opencode-go/one": ["high"], "claude-code/two": ["high"]}, quota={"opencode-go": exhausted},
+            [entry("opencode-go/one", "slice", 1), entry("claude-agent/two", "slice", 2)],
+            {"opencode-go/one": ["high"], "claude-agent/two": ["high"]}, quota={"opencode-go": exhausted},
         )
-        self.assertEqual(result["entry"]["id"], "claude-code/two")
+        self.assertEqual(result["entry"]["id"], "claude-agent/two")
         self.assertEqual(result["steps"][0]["cause"], "quota")
 
     def test_whole_tier_exhausted_on_quota(self):
@@ -212,16 +212,16 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(oc.binding_window(record)["name"], "monthly")
 
     def test_announcement_carries_route_tier_and_position(self):
-        roster = [entry("claude-code/claude-sonnet-5-5", "security", 1)]
-        result = self.resolve(roster, {"claude-code/claude-sonnet-5-5": ["high"]}, tier="security")
+        roster = [entry("claude-agent/claude-sonnet-5-5", "security", 1)]
+        result = self.resolve(roster, {"claude-agent/claude-sonnet-5-5": ["high"]}, tier="security")
         line = oc.finish(result["entry"], "security", result["index"], result["total"], result["quota"], "; plan S04")
         self.assertIn("via Claude subscription", line)
         self.assertIn("candidate 1 of 1; local; plan S04", line)
         self.assertIn("quota:", line)
 
     def test_the_announcement_says_which_layer_supplied_the_model(self):
-        from_base = oc.finish(entry("claude-code/a", "security", 1, _source="base"), "security", 1, 1, "quota: n/a", "")
-        overridden = oc.finish(entry("claude-code/a", "security", 1, _source="local (overrides base)"),
+        from_base = oc.finish(entry("claude-agent/a", "security", 1, _source="base"), "security", 1, 1, "quota: n/a", "")
+        overridden = oc.finish(entry("claude-agent/a", "security", 1, _source="local (overrides base)"),
                                "security", 1, 1, "quota: n/a", "")
         self.assertIn("; base)", from_base)
         self.assertIn("; local (overrides base))", overridden)
@@ -229,31 +229,31 @@ class ResolveTest(unittest.TestCase):
 
 class CatalogueTest(unittest.TestCase):
     def test_a_partial_read_is_not_reported_as_a_dead_route(self):
-        roster = [entry("claude-code/a", "slice", 1)]
-        partial = {"claude-code/b": ["high"]}
-        full = {"claude-code/a": ["high"], "claude-code/b": ["high"]}
+        roster = [entry("claude-agent/a", "slice", 1)]
+        partial = {"claude-agent/b": ["high"]}
+        full = {"claude-agent/a": ["high"], "claude-agent/b": ["high"]}
         with patch.object(oc, "catalogue", side_effect=[partial, full]):
             merged = oc.catalogue_for(roster)
-        self.assertIn("claude-code/a", merged)
-        self.assertIn("claude-code/b", merged)
+        self.assertIn("claude-agent/a", merged)
+        self.assertIn("claude-agent/b", merged)
 
     def test_an_empty_catalogue_is_retried_not_believed(self):
         with patch.object(oc, "catalogue", wraps=oc.catalogue) as wrapped, \
              patch.object(oc.subprocess, "run", side_effect=[
                  SimpleNamespace(returncode=0, stdout="", stderr=""),
-                 SimpleNamespace(returncode=0, stdout="claude-code/a\thigh\n", stderr=""),
+                 SimpleNamespace(returncode=0, stdout="claude-agent/a\thigh\n", stderr=""),
              ]), \
              patch.object(oc.time, "sleep", return_value=None):
             found = wrapped()
-        self.assertEqual(found, {"claude-code/a": ["high"]})
+        self.assertEqual(found, {"claude-agent/a": ["high"]})
 
     def test_a_complete_first_read_makes_one_call(self):
-        roster = [entry("claude-code/a", "slice", 1)]
+        roster = [entry("claude-agent/a", "slice", 1)]
         calls = []
 
         def fake():
             calls.append(1)
-            return {"claude-code/a": ["high"]}
+            return {"claude-agent/a": ["high"]}
 
         with patch.object(oc, "catalogue", side_effect=fake):
             oc.catalogue_for(roster)
@@ -279,29 +279,29 @@ class MergeTest(unittest.TestCase):
             with patch.object(oc, "ROSTER_BASE", base_dir), patch.object(oc, "ROSTER_LOCAL", local_dir):
                 return oc.load_roster()
 
-    BASE_ENTRY = 'id = "claude-code/a"\nvariant = "high"\ntiers = { slice = 1 }\nfree = false\nwhy = "base"\nchecked = "2026-11-02"\n'
+    BASE_ENTRY = 'id = "claude-agent/a"\nvariant = "high"\ntiers = { slice = 1 }\nfree = false\nwhy = "base"\nchecked = "2026-11-02"\n'
 
     def test_base_and_local_are_both_present(self):
         entries = self.layers({"a.toml": self.BASE_ENTRY},
-                              {"b.toml": 'id = "claude-code/b"\nvariant = "high"\ntiers = { plan = 1 }\nfree = false\nwhy = "local"\nchecked = "2026-11-02"\n'})
+                              {"b.toml": 'id = "claude-agent/b"\nvariant = "high"\ntiers = { plan = 1 }\nfree = false\nwhy = "local"\nchecked = "2026-11-02"\n'})
         sources = {entry["id"]: entry["_source"] for entry in entries}
-        self.assertEqual(sources, {"claude-code/a": "base", "claude-code/b": "local"})
+        self.assertEqual(sources, {"claude-agent/a": "base", "claude-agent/b": "local"})
 
     def test_a_local_entry_can_take_a_position_the_base_already_uses(self):
-        local = ('id = "claude-code/b"\nvariant = "high"\ntiers = { slice = 1 }\nfree = false\n'
+        local = ('id = "claude-agent/b"\nvariant = "high"\ntiers = { slice = 1 }\nfree = false\n'
                  'why = "inserted first"\nchecked = "2026-11-02"\n')
         entries = self.layers({"a.toml": self.BASE_ENTRY}, {"b.toml": local})
         ordered = oc.candidates(entries, "slice")
-        self.assertEqual([e["id"] for e in ordered], ["claude-code/b", "claude-code/a"])
+        self.assertEqual([e["id"] for e in ordered], ["claude-agent/b", "claude-agent/a"])
 
     def test_two_files_in_one_layer_cannot_share_a_position(self):
-        other = self.BASE_ENTRY.replace('claude-code/a', 'claude-code/b')
+        other = self.BASE_ENTRY.replace('claude-agent/a', 'claude-agent/b')
         with self.assertRaises(oc.RosterError) as caught:
             self.layers({"a.toml": self.BASE_ENTRY, "b.toml": other}, {})
         self.assertIn("both use tier slice position 1", str(caught.exception))
 
     def test_a_local_entry_replaces_the_base_entry_whole(self):
-        local = 'id = "claude-code/a"\nvariant = "low"\ntiers = { slice = 1 }\nfree = false\noff = "quota"\nwhy = "local"\nchecked = "2026-11-02"\n'
+        local = 'id = "claude-agent/a"\nvariant = "low"\ntiers = { slice = 1 }\nfree = false\noff = "quota"\nwhy = "local"\nchecked = "2026-11-02"\n'
         entries = self.layers({"a.toml": self.BASE_ENTRY}, {"a.toml": local})
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["_source"], "local (overrides base)")
@@ -445,7 +445,7 @@ class FreeGuardTest(unittest.TestCase):
         self.assertIn("no readable snapshot", err.getvalue())
 
     def test_a_paid_route_with_no_free_evidence_is_not_free(self):
-        self.assertFalse(oc.is_free(entry("claude-code/a", "slice", 1, free=False), free_ids=set()))
+        self.assertFalse(oc.is_free(entry("claude-agent/a", "slice", 1, free=False), free_ids=set()))
 
     def test_private_work_refuses_a_free_route_the_overlay_called_paid(self):
         result = oc.resolve("slice", [entry("opencode-go/thing-free", "slice", 1, free=False)],
@@ -455,7 +455,7 @@ class FreeGuardTest(unittest.TestCase):
 
 
 class ValidateTest(unittest.TestCase):
-    LIVE = {"claude-code/a": ["high"], "claude-code/b": ["high"], "opencode-go/f-x-free": ["low"],
+    LIVE = {"claude-agent/a": ["high"], "claude-agent/b": ["high"], "opencode-go/f-x-free": ["low"],
             "minimax-coding-plan/mm": [], "openrouter/z-free": []}
 
     def problems(self, roster):
@@ -467,19 +467,19 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual([p for p in self.problems(roster) if "work tiers" in p], [])
 
     def test_malformed_extra_usage_date_is_a_structural_problem(self):
-        roster = [entry("claude-code/a", "cross_module", 1, extra_usage_until="next month")]
+        roster = [entry("claude-agent/a", "cross_module", 1, extra_usage_until="next month")]
         self.assertTrue([p for p in self.problems(roster) if "extra_usage_until" in p])
 
     def test_well_formed_dates_pass_structure_including_a_past_one(self):
         # A past date is legal: expiry is a lint note, never a dispatch block.
         for declared in ("2027-01-01", "2020-01-01"):
-            roster = [entry("claude-code/a", "cross_module", 1, extra_usage_until=declared)]
+            roster = [entry("claude-agent/a", "cross_module", 1, extra_usage_until=declared)]
             self.assertEqual([p for p in self.problems(roster) if "extra_usage_until" in p], [], declared)
 
     def test_short_and_padded_dates_are_rejected_too(self):
         # The message promises YYYY-MM-DD; strptime alone would take 2027-1-1.
         for declared in ("2027-1-1", "2027-1-01", "2027-01-1"):
-            roster = [entry("claude-code/a", "cross_module", 1, extra_usage_until=declared)]
+            roster = [entry("claude-agent/a", "cross_module", 1, extra_usage_until=declared)]
             self.assertTrue([p for p in self.problems(roster) if "extra_usage_until" in p], declared)
 
     def test_lint_names_an_expired_declaration_on_a_subscription_route(self):
@@ -505,11 +505,11 @@ class ValidateTest(unittest.TestCase):
 
     def test_compact_and_week_dates_are_rejected(self):
         for declared in ("20270101", "2027-W01-1", "01/01/2027"):
-            roster = [entry("claude-code/a", "cross_module", 1, extra_usage_until=declared)]
+            roster = [entry("claude-agent/a", "cross_module", 1, extra_usage_until=declared)]
             self.assertTrue([p for p in self.problems(roster) if "extra_usage_until" in p], declared)
 
     def test_two_work_tiers_is_a_problem(self):
-        bad = entry("claude-code/a", "slice", 1)
+        bad = entry("claude-agent/a", "slice", 1)
         bad["tiers"]["security"] = 1
         self.assertTrue(any("work tiers" in p for p in self.problems([bad])))
 
@@ -519,7 +519,7 @@ class ValidateTest(unittest.TestCase):
 
     def test_claude_on_an_opencode_route_is_a_problem(self):
         bad = entry("opencode-go/claude-haiku-5-5", "cross_module", 1)
-        self.assertTrue(any("must use the claude-code/ route" in p for p in self.problems([bad])))
+        self.assertTrue(any("must use the claude-agent/ route" in p for p in self.problems([bad])))
 
     def test_unknown_provider_is_a_problem(self):
         bad = entry("mystery/model", "slice", 1)
@@ -527,30 +527,30 @@ class ValidateTest(unittest.TestCase):
 
     def test_a_cross_layer_position_tie_is_not_a_problem(self):
         """The overlay inserting a candidate ahead of a base one is the point."""
-        roster = [entry("claude-code/a", "slice", 1, _source="base"),
-                  entry("claude-code/b", "slice", 1, _source="local")]
+        roster = [entry("claude-agent/a", "slice", 1, _source="base"),
+                  entry("claude-agent/b", "slice", 1, _source="local")]
         self.assertEqual([p for p in self.problems(roster) if "position" in p], [])
 
     def test_a_future_checked_date_does_not_block_dispatch(self):
         """A host clock behind the roster is a clock problem, not a roster problem."""
-        ahead = entry("claude-code/a", "slice", 1, checked="2099-01-01")
+        ahead = entry("claude-agent/a", "slice", 1, checked="2099-01-01")
         self.assertEqual([p for p in self.problems([ahead]) if "checked" in p], [])
 
     def test_unparseable_checked_date_is_a_problem(self):
-        bad = entry("claude-code/a", "slice", 1, checked="soon")
+        bad = entry("claude-agent/a", "slice", 1, checked="soon")
         self.assertTrue(any("ISO date" in p for p in self.problems([bad])))
 
     def test_non_bool_free_is_a_problem(self):
-        bad = entry("claude-code/a", "slice", 1)
+        bad = entry("claude-agent/a", "slice", 1)
         bad["free"] = "false"  # a TOML string, which is truthy
         self.assertTrue(any("free must be true or false" in p for p in self.problems([bad])))
 
     def test_slice_candidate_with_unadvertised_variant(self):
-        bad = entry("claude-code/a", "slice", 1, variant="max")
+        bad = entry("claude-agent/a", "slice", 1, variant="max")
         self.assertTrue(any("not offered" in p for p in self.problems([bad])))
 
     def test_clean_roster_has_no_problems(self):
-        roster = [entry("claude-code/a", "slice", 1), entry("minimax-coding-plan/mm", "review", 1, variant="")]
+        roster = [entry("claude-agent/a", "slice", 1), entry("minimax-coding-plan/mm", "review", 1, variant="")]
         self.assertEqual([p for p in self.problems(roster) if "snapshot" not in p], [])
 
 
@@ -559,7 +559,7 @@ class CreateTest(unittest.TestCase):
 
     def run_create(self, argv, roster=None, info_model=None, deny_rc=0, create_out="ses_abc\n",
                    free_ids=None, catalogue=None):
-        roster = roster or [entry("claude-code/a", "slice", 1)]
+        roster = roster or [entry("claude-agent/a", "slice", 1)]
         calls = []
 
         def fake_run(command, **kwargs):
@@ -567,7 +567,7 @@ class CreateTest(unittest.TestCase):
             if command[1] == "create":
                 return SimpleNamespace(returncode=0, stdout=create_out, stderr="")
             if command[1] == "info":
-                model = info_model if info_model is not None else {"providerID": "claude-code", "id": "a", "variant": "high"}
+                model = info_model if info_model is not None else {"providerID": "claude-agent", "id": "a", "variant": "high"}
                 return SimpleNamespace(returncode=0, stdout=json.dumps({"model": model}), stderr="")
             if command[1] in ("deny", "interrupt"):
                 return SimpleNamespace(returncode=deny_rc if command[1] == "deny" else 0, stdout="", stderr="")
@@ -575,7 +575,7 @@ class CreateTest(unittest.TestCase):
 
         out, err = io.StringIO(), io.StringIO()
         with patch.object(oc, "load_roster", return_value=roster), \
-             patch.object(oc, "catalogue", return_value=catalogue or {"claude-code/a": ["high"], "minimax-coding-plan/mm": [], "opencode-go/f-free": ["low"]}), \
+             patch.object(oc, "catalogue", return_value=catalogue or {"claude-agent/a": ["high"], "minimax-coding-plan/mm": [], "opencode-go/f-free": ["low"]}), \
              patch.object(oc, "validate_structure", return_value=[]), \
              patch.object(oc, "free_snapshot_ids", return_value=set(free_ids or ())), \
              patch.object(oc, "quota_snapshot", return_value=None), \
@@ -606,7 +606,7 @@ class CreateTest(unittest.TestCase):
         self.assertIn("plan S04; own: hotfix", err)
 
     def test_plan_tier_opens_a_plan_session(self):
-        roster = [entry("claude-code/a", "plan", 1)]
+        roster = [entry("claude-agent/a", "plan", 1)]
         _, _, _, calls = self.run_create(
             ["create", "--tier", "plan", "--dir", "/tmp/x", "--title", "p", "--plan", "S06"], roster=roster)
         create = [c for c in calls if c[1] == "create"][0]
@@ -653,7 +653,7 @@ class CreateTest(unittest.TestCase):
 
     def test_wrong_pair_is_interrupted_and_not_reported_as_usable(self):
         code, out, err, calls = self.run_create(
-            self.BASE + ["--plan", "S04"], info_model={"providerID": "claude-code", "id": "other", "variant": "high"})
+            self.BASE + ["--plan", "S04"], info_model={"providerID": "claude-agent", "id": "other", "variant": "high"})
         self.assertEqual(code, 2)
         self.assertEqual(out.strip(), "")
         self.assertTrue(any(c[1] == "interrupt" for c in calls))
@@ -669,7 +669,7 @@ class CreateTest(unittest.TestCase):
 
     def test_a_dead_route_does_not_block_create(self):
         """A candidate missing from the catalogue is a skip, not a roster outage."""
-        roster = [entry("opencode-go/dead", "slice", 1), entry("claude-code/a", "slice", 2)]
+        roster = [entry("opencode-go/dead", "slice", 1), entry("claude-agent/a", "slice", 2)]
         calls = []
 
         def fake_run(command, **kwargs):
@@ -678,12 +678,12 @@ class CreateTest(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stdout="ses_live\n", stderr="")
             if command[1] == "info":
                 return SimpleNamespace(returncode=0, stdout=json.dumps(
-                    {"model": {"providerID": "claude-code", "id": "a", "variant": "high"}}), stderr="")
+                    {"model": {"providerID": "claude-agent", "id": "a", "variant": "high"}}), stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         err = io.StringIO()
         with patch.object(oc, "load_roster", return_value=roster), \
-             patch.object(oc, "catalogue", return_value={"claude-code/a": ["high"]}), \
+             patch.object(oc, "catalogue", return_value={"claude-agent/a": ["high"]}), \
              patch.object(oc, "quota_snapshot", return_value=None), \
              patch.object(oc.subprocess, "run", side_effect=fake_run), \
              redirect_stdout(io.StringIO()), redirect_stderr(err):
@@ -693,7 +693,7 @@ class CreateTest(unittest.TestCase):
         self.assertIn("candidate 2 of 2", err.getvalue())
 
     def test_a_stale_roster_says_so_and_still_dispatches(self):
-        roster = [entry("claude-code/a", "slice", 1, checked="2020-01-01")]
+        roster = [entry("claude-agent/a", "slice", 1, checked="2020-01-01")]
         code, _, err, calls = self.run_create(self.BASE + ["--plan", "S04"], roster=roster)
         self.assertEqual(code, 0)
         self.assertRegex(err, r"was last checked \d+ days ago")
@@ -708,8 +708,8 @@ class CreateTest(unittest.TestCase):
 
 class EffortTest(unittest.TestCase):
     def run_effort(self, level="xhigh", session_model=None, offered=("low", "high", "xhigh"), after_model=None):
-        roster = [entry("claude-code/a", "slice", 1)]
-        session_model = session_model or {"providerID": "claude-code", "id": "a", "variant": "high"}
+        roster = [entry("claude-agent/a", "slice", 1)]
+        session_model = session_model or {"providerID": "claude-agent", "id": "a", "variant": "high"}
         calls = []
 
         def fake_run(command, **kwargs):
@@ -723,7 +723,7 @@ class EffortTest(unittest.TestCase):
 
         err = io.StringIO()
         with patch.object(oc, "load_roster", return_value=roster), \
-             patch.object(oc, "catalogue", return_value={"claude-code/a": list(offered)}), \
+             patch.object(oc, "catalogue", return_value={"claude-agent/a": list(offered)}), \
              patch.object(oc.subprocess, "run", side_effect=fake_run), \
              redirect_stderr(err):
             code = oc.main(["effort", "ses_x", level])
@@ -731,9 +731,9 @@ class EffortTest(unittest.TestCase):
 
     def test_switches_effort_only_and_re_announces(self):
         code, err, calls = self.run_effort(
-            after_model={"providerID": "claude-code", "id": "a", "variant": "xhigh"})
+            after_model={"providerID": "claude-agent", "id": "a", "variant": "xhigh"})
         switch = [c for c in calls if c[1] == "switch"][0]
-        self.assertEqual(switch[3:], ["claude-code/a", "xhigh"])
+        self.assertEqual(switch[3:], ["claude-agent/a", "xhigh"])
         self.assertEqual(code, 0)
         self.assertIn("high -> xhigh", err)
         self.assertIn("same model", err)
@@ -757,7 +757,7 @@ class EffortTest(unittest.TestCase):
         self.assertFalse([c for c in calls if c[1] == "switch"])
 
     def test_a_switch_that_does_not_take_is_reported(self):
-        code, err, _ = self.run_effort(after_model={"providerID": "claude-code", "id": "a", "variant": "high"})
+        code, err, _ = self.run_effort(after_model={"providerID": "claude-agent", "id": "a", "variant": "high"})
         self.assertEqual(code, 2)
         self.assertIn("switch did not take", err)
 

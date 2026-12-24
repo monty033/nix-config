@@ -5,16 +5,15 @@ let
     system = pkgs.stdenv.hostPlatform.system;
     config.allowUnfree = true;
   };
-  # The DirectSDK plugin discovers the subscription model catalog through
-  # Claude Code at runtime and requires CLI 2.1.293 or newer. Keep this newer
-  # vendor-binary CLI isolated to Hermes, using nixpkgs' manifest override.
-  claudeCodeForHermes = let
-    package = pkgs-unstable.claude-code.override {
-      manifest = builtins.fromJSON (builtins.readFile ../../../packages/claude-code-2.1.293-manifest.json);
-    };
-  in
-    assert lib.versionAtLeast package.version "2.1.293";
-    package;
+  # The Claude Code CLI, from nixpkgs-unstable. Two consumers need it: the
+  # DirectSDK plugin discovers the subscription model catalog through it
+  # (2.1.293 or newer), and OpenCode's native Claude Agent provider runs it on
+  # this host. That provider refuses a CLI that cannot report its version --
+  # 2.1.293 fails its check and 2.1.316 passes -- so assert the floor here
+  # instead of trusting whatever the channel currently carries.
+  claudeCodeForHermes =
+    assert lib.versionAtLeast pkgs-unstable.claude-code.version "2.1.316";
+    pkgs-unstable.claude-code;
   nookbridge = pkgs.callPackage ../../../packages/nookbridge.nix { inherit inputs; };
   # Upstream release build: the packaged client is too old for Signal's servers,
   # which refuse both to link it and to open a store written by a newer one.
@@ -28,7 +27,6 @@ let
   # not record a phone number locally.
   signalAccountAci = "ed6c7b7f-db54-4e3e-9580-facbc171b764";
   opencode-v2 = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-v2;
-  opencode-claude = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-claude;
   opencode-goal-plugin = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-goal-plugin;
   opencode-usage-lens = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-usage-lens;
   # SearXNG on the LAN answers its JSON API without a key: the gateway already
@@ -204,7 +202,6 @@ let
   # ordinary child cannot read is the fix; separate change.
   opencode-server-config = pkgs.writeText "opencode-server-config.json" (builtins.toJSON {
     plugins = [
-      "${opencode-claude}/lib/node_modules/@openchamber/opencode-claude"
       "${opencode-goal-plugin}/share/opencode-goal-plugin"
       "${opencode-usage-lens}/share/opencode-usage-lens"
     ];
@@ -215,9 +212,9 @@ let
     # anyone noticed. This root value is therefore the default for every session
     # that has no agent model of its own, a hand-started `build` session included;
     # Opus is the seat, and the workers below carry their own models.
-    # The `[1m]` suffix is the only Opus 5.5 the Claude plugin publishes, so the id
-    # has to match the catalog exactly for this to be the seat it is meant to be.
-    model = "claude-code/claude-opus-5-5[1m]";
+    # The Claude Agent provider takes its model list from the Claude Code CLI
+    # installed on this host; `opus` is the alias for the newest Opus it offers.
+    model = "claude-agent/opus";
     # What a client gets when it names no agent. `build` is the direct-working
     # agent, so a session started by hand does not inherit orchestration rules it
     # did not ask for; switch an individual session to `orchestrator` when the team
@@ -227,7 +224,7 @@ let
       orchestrator = {
         description = "Plans the work, delegates to workers, verifies what they report";
         mode = "primary";
-        model = "claude-code/claude-opus-5-5[1m]";
+        model = "claude-agent/opus";
         prompt = ''
           You plan and verify; you do not edit files yourself, and you do not
           run work in the shell. Only git inspections are allowed, and each
@@ -372,7 +369,7 @@ let
       scout-fallback = {
         description = "Use only when scout-primary errored or returned nothing: the same question again";
         mode = "subagent";
-        model = "claude-code/claude-haiku-5-5";
+        model = "claude-agent/haiku";
         variant = "medium";
         prompt = scoutPrompt;
         permission = scoutPermission;
@@ -388,7 +385,7 @@ let
       research-fallback = {
         description = "Use only when research-primary errored or returned nothing: the same question again";
         mode = "subagent";
-        model = "claude-code/claude-haiku-5-5";
+        model = "claude-agent/haiku";
         variant = "high";
         prompt = researchPrompt;
         permission = researchPermission;
@@ -730,7 +727,7 @@ let
   # for it (its last commit is a pointer at the monorepo), so the source is the
   # shared official-plugins pin above and only that subtree is copied. It
   # discovers models live through Claude Code; Haiku 5.5 needs CLI >= 2.1.293,
-  # which is what claudeCodeForHermes provides.
+  # which claudeCodeForHermes satisfies (its floor is 2.1.316).
   #
   # The plugin declares no Python dependencies and Hermes' plugin loader
   # imports the directory directly (verified by running it from a plugin

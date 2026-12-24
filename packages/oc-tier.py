@@ -54,7 +54,7 @@ TIERS = WORK_TIERS + ("review",)
 
 # Provider prefix -> quota collector key. Anything else has no subscription window.
 QUOTA_KEYS = {
-    "claude-code": "claude-pro",
+    "claude-agent": "claude-pro",
     "opencode-go": "opencode-go",
     "minimax-coding-plan": "minimax",
 }
@@ -62,7 +62,7 @@ QUOTA_KEYS = {
 QUOTA_JSON_KEYS = {"claude-pro": "claude", "opencode-go": "opencodeGo", "minimax": "minimax"}
 
 ROUTE_LABELS = {
-    "claude-code": "Claude subscription",
+    "claude-agent": "Claude subscription",
     "minimax-coding-plan": "MiniMax plan",
     "opencode-go": "OpenCode Go",
     "opencode": "OpenCode Zen",
@@ -70,7 +70,7 @@ ROUTE_LABELS = {
 }
 
 # A subscription-backed model must not run on a provider that bills OpenCode instead.
-SUBSCRIPTION_ONLY = {"claude": "claude-code"}
+SUBSCRIPTION_ONLY = {"claude": "claude-agent"}
 
 QUOTA_FLOOR_PERCENT = 10
 STALE_AFTER_DAYS = 30

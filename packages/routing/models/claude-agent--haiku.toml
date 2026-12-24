@@ -1,6 +1,6 @@
-id      = "claude-code/claude-haiku-5-5"
+id      = "claude-agent/haiku"
 variant = "high"
 tiers   = { cross_module = 1 }
 free    = false
-checked = 2026-12-07
+checked = 2026-12-23
 why     = "invariants that cross module boundaries, with tests covering them"
