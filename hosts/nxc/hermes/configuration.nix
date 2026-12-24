@@ -16,9 +16,13 @@ let
   # the release of 2026-12-21 that added Opus 5.6 (`claude-opus-5-6`). Probed
   # 2026-12-23: 2.1.316 (the flake's nixpkgs-unstable pin) and 2.1.353 answer
   # `claude-opus-5-6` with `unrecognized_model` and resolve `opus` to Opus 5.5;
-  # 2.1.354 and 2.1.357 resolve `opus` to 5.6 and accept the explicit id. The
-  # orchestrator below names that model directly; the root `opus` alias in the
-  # same OpenCode config also resolves to 5.6 once this CLI is in place.
+  # 2.1.354 and 2.1.357 resolve `opus` to 5.6 and accept the explicit id on the
+  # CLI (probed 2026-12-23). OpenCode's native provider, however, does not list
+  # `claude-opus-5-6` in its model catalogue (it lists `opus`, `claude-opus-5`,
+  # `claude-opus-4-8` and others) and a live session on the explicit id answers
+  # `provider.no-route` ("Model unavailable"), probed after the rebuild on
+  # 2026-12-23, so the orchestrator uses `opus` (the untouched root seat already
+  # did), which the CLI runs as Opus 5.6.
   #
   # The 2.1.354 and 2.1.357 linux-x64 artifacts are uncompressed ELF binaries
   # (manifest `binary` is `claude`, not `claude.zst`), so the channel package's
@@ -257,9 +261,20 @@ let
         # Opus 5.6 through the Claude Subscription route: the Claude Agent
         # provider runs the Claude Code CLI installed on this host, which reads
         # the Claude CLI login there (see the provider paragraph in the README).
-        # Named explicitly rather than as `opus`, so a later CLI that makes a
-        # newer Opus the alias does not move the orchestrator by accident.
-        model = "claude-agent/claude-opus-5-6";
+        # The native provider's catalogue does not list `claude-opus-5-6` (it
+        # lists `opus`, `claude-opus-5`, `claude-opus-4-8` and others), and a
+        # live session on the explicit id answers `provider.no-route` ("Model
+        # unavailable: claude-agent/claude-opus-5-6"), probed 2026-12-23 after
+        # the rebuild. With the CLI pinned above (2.1.357), `opus` runs Opus 5.6:
+        # the Claude CLI transcript of the live orchestrator probe (its directory
+        # matches the OpenCode session's location, timestamps inside the turn)
+        # records model id `claude-opus-5-6` (identity "Opus 5.6", CLI 2.1.357).
+        # The provider's model list labels the alias "Opus 5.5" while that
+        # checked CLI session ran Opus 5.6. The alias follows the installed CLI,
+        # so re-probe after any CLI bump; the pin above bounds the CLI to 2.1.357
+        # for now. Other catalogue ids (`claude-opus-5` etc.) were not probed;
+        # `opus` is what the root seat already uses.
+        model = "claude-agent/opus";
         prompt = ''
           You plan and verify; you do not edit files yourself, and you do not
           run work in the shell. Only git inspections are allowed, and each
