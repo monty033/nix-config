@@ -812,6 +812,20 @@ let
   # and fetches the whole Python closure on every call. That cold path is where
   # the command reported the chart as unavailable.
   providerUsageGraph = pkgs.callPackage ../../../packages/provider-usage-graph.nix { };
+  hwDriftNotify = pkgs.callPackage ../../../packages/hw-drift-notify.nix { };
+
+  # S113: read-only probe of Starlord's P4 binding, host NVIDIA state, and
+  # VM 124 passthrough line. Runs as the hermes user so it uses hermes'
+  # existing root SSH key to Starlord.
+  starlordVfioProbe = pkgs.writeShellApplication {
+    name = "starlord-vfio-probe";
+    runtimeInputs = [ pkgs.python3 ];
+    text = ''
+      export SSH="${pkgs.openssh}/bin/ssh"
+      export HW_DRIFT_NOTIFY="${hwDriftNotify}/bin/hw-drift-notify"
+      exec python3 ${./files/starlord-vfio-probe.py}
+    '';
+  };
   familyCalendarSource = ../../../scripts/calendar-publish/family-calendar-router;
   familyCalendarPublisher = pkgs.writeShellScriptBin "family-calendar-publisher" ''
     export PYTHON=${calendarPython}/bin/python3
@@ -1169,7 +1183,7 @@ in
 
   services.openssh.enable = true;
 
-  # SSH client: trust Home Assistant's host key declaratively
+  # SSH client: trust Home Assistant's and Starlord's host keys declaratively
   programs.ssh.knownHosts = {
     "home-assistant" = {
       hostNames = [ "192.168.86.100" "homeassistant" "ha" ];
@@ -1178,6 +1192,10 @@ in
     "bifrost" = {
       hostNames = [ "bifrost" ];
       publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEsVAXwCpidt9V/tx4/2E5jMyLDqvgnHYLv1ysQIOKRA";
+    };
+    "starlord" = {
+      hostNames = [ "starlord" "192.168.86.95" ];
+      publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDIgerfjTRf1qHSGnUHsvdpCzAi1dZEEffmESDw76z66";
     };
   };
 
@@ -1190,6 +1208,8 @@ in
     opencode-api
     oc-tier
     antigravity-cli
+    hwDriftNotify
+    starlordVfioProbe
     graphviz
     # Signal lane: the released client, not the nixpkgs build. Signal's servers
     # reject the older packaged version, and it cannot open an account store
@@ -1257,6 +1277,12 @@ in
     mode = "0400";
   };
   sops.secrets."hermes-webhook-hw-drift" = {
+    owner = "hermes";
+    group = "users";
+    mode = "0400";
+  };
+  # S113: hermes runs the Gotify+webhook drift notifier as the hermes user.
+  sops.secrets."hw-drift-gotify-token" = {
     owner = "hermes";
     group = "users";
     mode = "0400";
@@ -2166,6 +2192,23 @@ in
               };
               "hw-drift" = {
                 secret = config.sops.secrets."hermes-webhook-hw-drift".path;
+                # The webhook adapter gives static routes precedence over a
+                # same-named dynamic subscription, so the effective prompt
+                # lives here; the `hw-drift` subscription carries the same
+                # template for `hermes webhook list`.
+                prompt = ''
+                  Hardware drift alert on webhook route hw-drift.
+
+                  source: {source}
+                  host: {host}
+                  failed_checks: {failed_checks}
+                  expected: {expected}
+                  found: {found}
+                  kernel_list: {kernel_list}
+                  timestamp: {timestamp}
+
+                  Diagnose from this payload and the rollback rows for the Tesla P4 / Starlord plan. Everything you need is in the payload — do not depend on Gotify. Make no unattended host changes: any fix goes through the normal nix-config PR and approval gates. Report your diagnosis and recommended next step to Patrick through your usual reporting path.
+                '';
               };
             };
           };
@@ -2773,6 +2816,30 @@ if __name__ == "__main__":
       # predates the boot). Nothing here suppresses that check.
       OnBootSec = "10min";
       OnUnitActiveSec = "15min";
+    };
+  };
+
+  # S113: daily read-only probe of Starlord over hermes' existing root SSH
+  # key. It fails when the P4 stops binding to vfio-pci, when host NVIDIA
+  # modules/packages/sources appear, or when VM 124 loses its passthrough line.
+  systemd.services.starlord-vfio-probe = {
+    description = "Probe that Starlord keeps the Tesla P4 bound to vfio-pci";
+    after = [ "network-online.target" "sops-install-secrets.service" ];
+    wants = [ "network-online.target" "sops-install-secrets.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "hermes";
+      Group = "users";
+      Environment = [ "HOME=/var/lib/hermes" ];
+      ExecStart = "${starlordVfioProbe}/bin/starlord-vfio-probe";
+    };
+  };
+
+  systemd.timers.starlord-vfio-probe = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "daily";
+      Persistent = true;
     };
   };
 

@@ -22,6 +22,25 @@ let
     acceleration = "cuda";
     cudaPackages = pkgsU.cudaPackages_12_9;
   };
+
+  hwDriftNotify = pkgs.callPackage ../../packages/hw-drift-notify.nix { };
+
+  # The guest-side invariant: the userspace and kernel driver stay at the
+  # pinned 580.196.11, the guest is attached to a Tesla P4, uname matches the
+  # kernel modules of the booted generation (with the nvidia module loaded),
+  # and Ollama's current-boot startup log names the CUDA library.
+  p4DriftCheck = pkgs.writeShellApplication {
+    name = "p4-drift-check";
+    runtimeInputs = [ pkgs.python3 ];
+    text = ''
+      export P4_DRIVER_VERSION="${config.hardware.nvidia.package.version}"
+      export NVIDIA_SMI="${pkgs.lib.getBin config.hardware.nvidia.package}/bin/nvidia-smi"
+      export JOURNALCTL="${config.systemd.package}/bin/journalctl"
+      export HW_DRIFT_NOTIFY="${hwDriftNotify}/bin/hw-drift-notify"
+      export HW_DRIFT_HOST="${config.networking.hostName}"
+      exec python3 ${./files/p4-drift-check.py}
+    '';
+  };
 in
 
 # The Ollama VM: the guest that serves Ollama on the Tesla P4 (Starlord, VM 124).
@@ -186,6 +205,41 @@ in
       Persistent = true;
     };
   };
+
+  # S113: daily driver/kernel/CUDA drift check. On failure the script posts to
+  # the shared notifier; a passing run sends nothing.
+  systemd.services.p4-drift-check = {
+    description = "Check Tesla P4 NVIDIA driver, kernel, and Ollama CUDA drift";
+    after = [ "sops-install-secrets.service" ];
+    wants = [ "sops-install-secrets.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${p4DriftCheck}/bin/p4-drift-check";
+    };
+  };
+
+  systemd.timers.p4-drift-check = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "daily";
+      Persistent = true;
+    };
+  };
+
+  # S113: the notifier reads these root-only files; secret values never enter
+  # the Nix store or a command line.
+  sops.secrets."hw-drift-gotify-token" = {
+    owner = "root";
+    group = "root";
+    mode = "0400";
+  };
+  sops.secrets."hermes-webhook-hw-drift" = {
+    owner = "root";
+    group = "root";
+    mode = "0400";
+  };
+
+  environment.systemPackages = [ hwDriftNotify p4DriftCheck ];
 
   services.open-webui = {
     enable = true;
