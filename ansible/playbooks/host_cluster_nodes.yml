@@ -39,6 +39,29 @@
       include_tasks: tasks/update_system.yml
     - name: INSTALL PACKAGES
       include_tasks: tasks/install_packages.yml
+    - name: BIND THE TESLA P4 TO VFIO-PCI
+      when: p4_vfio_ids is defined
+      ansible.builtin.copy:
+        dest: /etc/modprobe.d/p4-vfio.conf
+        mode: "0644"
+        content: |
+          options vfio-pci ids={{ p4_vfio_ids }}
+          softdep nouveau pre: vfio-pci
+          blacklist nouveau
+      register: p4_modprobe_conf
+    - name: LOAD VFIO MODULES AT BOOT
+      when: p4_vfio_ids is defined
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/p4-vfio.conf
+        mode: "0644"
+        content: |
+          vfio
+          vfio_iommu_type1
+          vfio_pci
+      register: p4_modules_load_conf
+    - name: REBUILD INITRAMFS AFTER P4 VFIO CHANGES
+      when: p4_vfio_ids is defined and (p4_modprobe_conf.changed or p4_modules_load_conf.changed)
+      ansible.builtin.command: update-initramfs -u -k all
     # - name: SETUP PROXMOX NOTIFICATIONS
     #   include_tasks: tasks/setup_proxmox_ve_notifications.yml
     #   when: proxmox_notifications is defined and proxmox_notifications|bool is true      
