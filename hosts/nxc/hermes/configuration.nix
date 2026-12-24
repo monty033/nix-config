@@ -1256,6 +1256,11 @@ in
     group = "users";
     mode = "0400";
   };
+  sops.secrets."hermes-webhook-hw-drift" = {
+    owner = "hermes";
+    group = "users";
+    mode = "0400";
+  };
   # Raw one-line session token shared with Hermes Desktop on Murdock. The
   # dashboard launcher reads it at start time; restart on rotation.
   sops.secrets."hermes-desktop-session-token" = {
@@ -2158,6 +2163,9 @@ in
             routes = {
               "ha-alert" = {
                 secret = config.sops.secrets."hermes-webhook".path;
+              };
+              "hw-drift" = {
+                secret = config.sops.secrets."hermes-webhook-hw-drift".path;
               };
             };
           };
