@@ -9,11 +9,41 @@ let
   # DirectSDK plugin discovers the subscription model catalog through it
   # (2.1.293 or newer), and OpenCode's native Claude Agent provider runs it on
   # this host. That provider refuses a CLI that cannot report its version --
-  # 2.1.293 fails its check and 2.1.316 passes -- so assert the floor here
-  # instead of trusting whatever the channel currently carries.
+  # 2.1.293 fails its check and 2.1.316 passes -- so a floor is asserted below
+  # rather than trusting whatever the channel currently carries.
+  #
+  # The release is pinned to 2.1.357 by its own manifest; the floor is 2.1.354,
+  # the release of 2026-12-21 that added Opus 5.6 (`claude-opus-5-6`). Probed
+  # 2026-12-23: 2.1.316 (the flake's nixpkgs-unstable pin) and 2.1.353 answer
+  # `claude-opus-5-6` with `unrecognized_model` and resolve `opus` to Opus 5.5;
+  # 2.1.354 and 2.1.357 resolve `opus` to 5.6 and accept the explicit id. The
+  # orchestrator below names that model directly; the root `opus` alias in the
+  # same OpenCode config also resolves to 5.6 once this CLI is in place.
+  #
+  # The 2.1.354 and 2.1.357 linux-x64 artifacts are uncompressed ELF binaries
+  # (manifest `binary` is `claude`, not `claude.zst`), so the channel package's
+  # `unzstd` install step fails on them; install the binary directly instead,
+  # and assert below that the rewrite actually matched.
+  claudeCodeManifest = pkgs.fetchurl {
+    url = "https://downloads.claude.ai/claude-code-releases/2.1.357/manifest.json";
+    hash = "sha256-uSLGjNAuAd/0yI3JTh6kGaIuA7pQEzfPYdrtHhxJNm8=";
+  };
   claudeCodeForHermes =
-    assert lib.versionAtLeast pkgs-unstable.claude-code.version "2.1.316";
-    pkgs-unstable.claude-code;
+    let
+      manifest = lib.importJSON claudeCodeManifest;
+    in
+    assert lib.versionAtLeast manifest.version "2.1.354";
+    (pkgs-unstable.claude-code.override { inherit manifest; }).overrideAttrs (old: {
+      installPhase =
+        let
+          rewritten = builtins.replaceStrings
+            [ "unzstd -q $src -o $out/bin/claude" ]
+            [ "install -m 755 $src $out/bin/claude" ]
+            old.installPhase;
+        in
+        assert rewritten != old.installPhase;
+        rewritten;
+    });
   nookbridge = pkgs.callPackage ../../../packages/nookbridge.nix { inherit inputs; };
   # Upstream release build: the packaged client is too old for Signal's servers,
   # which refuse both to link it and to open a store written by a newer one.
@@ -224,7 +254,12 @@ let
       orchestrator = {
         description = "Plans the work, delegates to workers, verifies what they report";
         mode = "primary";
-        model = "claude-agent/opus";
+        # Opus 5.6 through the Claude Subscription route: the Claude Agent
+        # provider runs the Claude Code CLI installed on this host, which reads
+        # the Claude CLI login there (see the provider paragraph in the README).
+        # Named explicitly rather than as `opus`, so a later CLI that makes a
+        # newer Opus the alias does not move the orchestrator by accident.
+        model = "claude-agent/claude-opus-5-6";
         prompt = ''
           You plan and verify; you do not edit files yourself, and you do not
           run work in the shell. Only git inspections are allowed, and each
@@ -313,25 +348,21 @@ let
       worker = {
         description = "Implements one bounded change and reports the commands it ran";
         mode = "subagent";
-        # SubQ Savant 1.4 on the OpenCode free route. OpenCode lists it as free
-        # for a limited time with its own daily request limit and states the
-        # provider does not train on the data (opencode.ai/docs/zen, checked
-        # 2026-12-16); that is a docs page, not a contract. Temporary by design: if
-        # the promo ends, revert to `opencode/deepseek-v4.1-flash`, because a
-        # lapsed promo id is expected to stop serving and every new worker then
-        # takes a brief it can never answer.
+        # DeepSeek V4.1 Flash on the OpenCode Console provider. The conversation
+        # default runs the same model id on the opencode-go reseller route. This
+        # is the non-free Console id (`opencode/deepseek-v4.1-flash`, billed per
+        # request; the `-free` sibling is a different catalogue entry), not the
+        # reseller spelling: the worker's provider prefix is `opencode`, and the
+        # id has to match that catalog. This replaces the free-route run of
+        # 2026-12-09..2026-12-23: Muse Ember 1.1 from 2026-12-09 (accepted
+        # 2026-12-08), then SubQ Savant 1.4 Free from 2026-12-16. Data handling
+        # on the Console and Go routes was not checked in this change.
         #
-        # The 2026-12-08 acceptance covered the previous free route (Muse Ember
-        # 1.1), over a review that blocked on the first point: free-route terms may
-        # allow training on prompts, and this worker runs edit and shell over
-        # private repositories. SubQ Savant 1.4 sits on the same free tier and its
-        # docs state no training on the data; the move to it was Patrick's request
-        # on 2026-12-16.
-        # oc-tier's free-model deny-list does not reach here — `packages/opencode-api.sh`
-        # applies it client-side at session create, and a subagent spawned by the
-        # orchestrator's `task` tool never passes through that path — so the
-        # worker keeps the permissions below.
-        model = "opencode/subq-savant-1.4-free";
+        # oc-tier's free-model deny-list does not reach this worker —
+        # `packages/opencode-api.sh` applies it client-side at session create, and
+        # a subagent spawned by the orchestrator's `task` tool never passes
+        # through that path — so the worker keeps the permissions below.
+        model = "opencode/deepseek-v4.1-flash";
         prompt = ''
           You implement the one change you were given, and nothing else.
 
@@ -1419,28 +1450,22 @@ in
         coreToolsets = [ "hermes-cli" "files" "web" "computer" "memory" ];
       in
       {
-      # Default conversation model is SubQ Savant 1.4 served through OpenCode Go
-      # (provider `opencode-go`), the reseller route, where the ID carries the
-      # `-free` suffix. OpenCode lists it as free for a limited time with its own
-      # daily request limit and states the provider does not train on the data
-      # (opencode.ai/docs/zen, checked 2026-12-16). That statement is a docs page,
-      # not a contract: the free-route acceptance of 2026-12-09 (terms that may
-      # allow training on prompts) covered the previous free model, and if this
-      # provider stops saying it does not train, the free route has to be treated
-      # that way again. Repoint the default when the promo ends — no end date is
-      # announced. The two lapses seen on this host behaved differently: on
-      # 2026-11-30 a route withdrawn from the reseller's catalogue was rejected
-      # outright rather than falling back, and on 2026-12-16 the lapsed Ember promo
-      # fell back to DeepSeek Flash instead. The conversation default before
-      # the free-route models, DeepSeek V4.1 Flash on the same gateway
-      # (`deepseek-v4.1-flash`), is still the `flash` alias for a per-session
-      # switch. On the separate `deepseek` provider, the platform-API spelling
+      # Default conversation model is DeepSeek V4.1 Flash served through OpenCode
+      # Go (provider `opencode-go`), the reseller route. The gateway ID there is
+      # `deepseek-v4.1-flash`; the separate `deepseek` provider (the DeepSeek API)
+      # lists the same model under the id `deepseek-flash`, which is why the two
+      # rows in `aliases` differ by
+      # provider rather than by model. This is the OpenCode Go subscription
+      # route, not a free promotion: the `-free` default ran from 2026-12-09
+      # (#676) to this change on 2026-12-23, with SubQ Savant 1.4 Free taking
+      # over on 2026-12-16 (#688). On the separate `deepseek` provider,
       # `deepseek-flash` is the `dsflash` alias and the first conversation
-      # fallback entry. No per-model compaction
-      # override is declared (see compression below), so the global 300k cap
-      # applies — well short of this model's 4M window.
+      # fallback entry. `flash` is the same pair as the default, kept for muscle
+      # memory. No per-model compaction override is declared (see compression
+      # below), so the global 300k cap applies — deliberately short of this
+      # model's 1M window.
       model = {
-        default = "subq-savant-1.4-free";
+        default = "deepseek-v4.1-flash";
         provider = "opencode-go";
         # Reasoning effort per model lives in agent.reasoning_overrides below.
         # `model.reasoning_effort` is not a recognized key in this section's
@@ -1454,10 +1479,8 @@ in
           sonnet = "claude-subscription-directsdk-experimental/claude-sonnet-5-5";
           opus = "claude-subscription-directsdk-experimental/claude-opus-5-6[1m]";
           mm = "minimax/MiniMax-M3.1-Flash";
-          # The conversation default before the free-route models. `/model flash`
-          # moves the current session back to it without a rebuild; it does NOT
-          # repoint the default, which needs the model block above changed and the
-          # host rebuilt.
+          # The default conversation model on its route. `/model flash` names the
+          # same pair for a session that has switched away in the meantime.
           flash = "opencode-go/deepseek-v4.1-flash";
           # Historical name for the reseller route, kept because it is the name
           # already in muscle memory. Resolves to the same pair as `flash`; the
@@ -1838,17 +1861,16 @@ in
         reasoning_effort = "medium";
         # Per-model reasoning override. Keys are model IDs (spelling-tolerant
         # resolver in hermes_constants.resolve_per_model_reasoning_effort).
-        # The default conversation model runs at high under its own key, one of
-        # the three levels this route advertises (low, high, max); the key keeps a
-        # later change to the global level above from moving it by accident. The
-        # DeepSeek entries stay at medium under both the reseller ID and the
-        # platform-API spelling of the same weights, so the flash alias keeps the
-        # effort it had as the default.
+        # The default conversation model runs at medium under its own key here,
+        # which is also the global level above; declaring it keeps a later change
+        # to the global level from moving the default by accident. The DeepSeek
+        # entries cover both the reseller ID and the `deepseek` provider id for
+        # the same model, so the `flash` alias and the fallback keep the same
+        # effort.
         # Haiku's entry covers sessions that select Haiku directly; delegation
         # children take their effort from `delegation.reasoning_effort` above.
         # Session-scoped /reasoning --session always wins for that session.
         reasoning_overrides = {
-          "subq-savant-1.4-free" = "high";
           "deepseek-flash" = "medium";
           "deepseek-v4.1-flash" = "medium";
           "claude-haiku-5-5" = "high";
