@@ -1196,6 +1196,19 @@
       modules = commonModules ++ [ ./hosts/nxc/ollama ];
     };
 
+    ## ollama-vm ##
+    # The Tesla P4 guest on Starlord (VM 124), the VM-path successor to `ollama`
+    # (VM ruling, 2026-12-13). Its own attribute rather than a variant of
+    # `ollama`: the card, the driver pin and the CUDA set are all different, so
+    # adding this changes no other host's derivation.
+    nixosConfigurations.ollama-vm = nixpkgs.lib.nixosSystem {
+      specialArgs = { inherit inputs; };
+      modules = commonModules ++ [
+        disko.nixosModules.disko
+        ./hosts/ollama-vm
+      ];
+    };
+
     ## hermes ##
     nixosConfigurations.hermes = nixpkgs.lib.nixosSystem {
       specialArgs = { inherit inputs; };

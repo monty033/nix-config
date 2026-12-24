@@ -1,0 +1,191 @@
+{ config, pkgs, inputs, ... }:
+
+let
+  # nixpkgs-unstable imported with the same configuration S06 built against
+  # (allowUnfree, cudaSupport, compute 6.1), so the Ollama derivation here is the
+  # one S06 already built and cached rather than a second, differently-configured
+  # CUDA build of the same package.
+  pkgsU = import inputs.nixpkgs-unstable {
+    system = pkgs.stdenv.hostPlatform.system;
+    config = {
+      allowUnfree = true;
+      cudaSupport = true;
+      cudaCapabilities = [ "6.1" ];
+    };
+  };
+
+  # S06's mechanism: call the package file with an explicit CUDA set.
+  # `ollama-cuda.override { cudaPackages = ...; }` cannot be used, because forcing
+  # the default `ollama-cuda` evaluates the CUDA 13.4 stdenv, which asserts
+  # `Requested CUDA capabilities which are too old for CUDA 13.4: ["6.1"]`.
+  ollamaCuda = pkgsU.callPackage "${inputs.nixpkgs-unstable}/pkgs/by-name/ol/ollama/package.nix" {
+    acceleration = "cuda";
+    cudaPackages = pkgsU.cudaPackages_12_9;
+  };
+in
+
+# The Ollama VM: the guest that serves Ollama on the Tesla P4 (Starlord, VM 124).
+#
+# Two things in here exist because of the card rather than the host. The first is
+# `hardware.nvidia` pinned to 580.196.11: 580 is the last driver branch with
+# Pascal, and the point release is S03's exact pin, so the guest's userspace and
+# its kernel module cannot drift apart. The second is the Ollama package, built
+# here against CUDA 12.9 with compute 6.1 in it, because CUDA 13 dropped Pascal
+# and nixpkgs' default `ollama-cuda` is a CUDA 13.4 build.
+{
+  imports = [
+    ./hardware-configuration.nix
+    ./disk-config.nix
+  ];
+
+  networking.hostName = "ollama-vm";
+
+  system.stateVersion = "26.05";
+
+  # OVMF boots systemd-boot from the ESP that disk-config.nix creates.
+  boot.loader.systemd-boot.enable = true;
+  boot.loader.efi.canTouchEfiVariables = true;
+
+  services.openssh.enable = true;
+
+  # Proxmox drives the guest through the agent (S106 passes --agent 1).
+  services.qemuGuest.enable = true;
+
+  # A real tailnet node, not an LXC: this is the one place the LXC host and this
+  # one differ in the tailscale module's options.
+  extra-services.tailscale.enable = true;
+  extra-services.host-checkin.enable = true;
+
+  # Rebuilds run on the builder, not in the VM; the CUDA closure is too large
+  # for the guest's disk and RAM (bifrost and the nixbooks do the same).
+  extra-services.auto-upgrade = {
+    enable = true;
+    buildHost = "root@nix-fury";
+  };
+
+  # Pin the kernel series the hand-pinned driver module is proven against
+  # (S102: 6.18.60). Without it an auto-upgrade could move the kernel under
+  # 580.196.11 and rebuild the module against an untested version.
+  boot.kernelPackages = pkgs.linuxPackages_6_18;
+
+  # ---------------------------------------------------------------- GPU ------
+  #
+  # Pascal needs the proprietary kernel module: the open module does not support
+  # this generation at all, so `open = false` is a property of the card, not a
+  # preference.
+  hardware.nvidia = {
+    open = false;
+    # mkDriver rather than a nixpkgs branch: the locked 26.05 `legacy_580` is
+    # 580.178.04, and S03/S05 pinned 580.196.11 for both halves of the driver.
+    # The hash is S05's, taken from NVIDIA's 580.196.11 `.run` archive.
+    package = config.boot.kernelPackages.nvidiaPackages.mkDriver {
+      version = "580.196.11";
+      sha256_64bit = "sha256-/8mehS0xzA0B0kajU3TI/xgDW0rbMo6tTNBu+HjaxX4=";
+      useSettings = false;
+      # nvidia-persistenced has no 580.196.11 tag upstream; the newest 580
+      # series source is 580.196.07. It is the standalone daemon, not a
+      # driver library, so it runs against the same 580 branch.
+      usePersistenced = true;
+      persistencedVersion = "580.196.07";
+      persistencedSha256 = "sha256-s7nI5BlnUwwPVoDjdete6B2wjDcoVgDd0UK9aZBrk00=";
+    };
+    # VMs do not need the settings panel and the card has no outputs.
+    nvidiaSettings = false;
+    modesetting.enable = false;
+    # Keep GPU state initialised between clients (S105), so a specialist
+    # swapping in or a runner restart does not pay a full GPU init.
+    nvidiaPersistenced = true;
+    # The P4 is Pascal: there is no GPU System Processor, so the GSP firmware is
+    # not loaded and the driver's default (on for >= 555) has to be turned off.
+    # Otherwise the module asserts, because a hand-pinned mkDriver extracts no
+    # firmware output.
+    gsp.enable = false;
+  };
+
+  # Selects the driver above. No X server is enabled; this is how the NixOS
+  # nvidia module gets its hardware.graphics packages and kernel module.
+  services.xserver.videoDrivers = [ "nvidia" ];
+
+  hardware.graphics.enable = true;
+
+  # The driver tarball is unfree and nixpkgs asks for explicit acceptance before
+  # it will evaluate an NVIDIA package. Same licence as every other NVIDIA host.
+  nixpkgs.config.nvidia.acceptLicense = true;
+
+  # -------------------------------------------------------------- Ollama -----
+  #
+  # The package is `ollamaCuda` above: the S06 build, CUDA 12.9, compute 6.1.
+  services.ollama = {
+    enable = true;
+    package = ollamaCuda;
+    host = "0.0.0.0";
+    openFirewall = true;
+  };
+
+  # The context window and keep-alive the LXC binds today (D2). 8192 matches
+  # what 113 is served with; 5m lets a specialist unload after its last use.
+  services.ollama.environmentVariables = {
+    OLLAMA_CONTEXT_LENGTH = "8192";
+    OLLAMA_KEEP_ALIVE = "5m";
+  };
+
+  # Keep the resident model (Qwen3 8B, D2) loaded. Ollama has no native
+  # "resident" model: keep-alive applies to whatever is loaded, so every five
+  # minutes this preloads the resident model with keep_alive=-1 when nothing
+  # else is loaded. It never evicts an in-use specialist and does nothing before
+  # S23 pulls the model.
+  systemd.services.ollama-resident = {
+    description = "Preload the resident Ollama model when idle";
+    after = [ "ollama.service" ];
+    wants = [ "ollama.service" ];
+    serviceConfig.Type = "oneshot";
+    path = with pkgs; [ curl jq ];
+    script = ''
+      # Fail closed: if /api/ps cannot be read or parsed, do nothing rather
+      # than assume the card is idle and risk evicting a loaded specialist.
+      ps=$(curl -fsS --max-time 10 http://127.0.0.1:11434/api/ps) || exit 0
+      loaded=$(printf '%s' "$ps" | jq -r '.models | length') || exit 0
+      if [ "$loaded" = "0" ] && curl -fsS --max-time 10 http://127.0.0.1:11434/api/tags \
+           | jq -e '.models[]? | select(.name == "qwen3:8b")' >/dev/null 2>&1; then
+        curl -fsS --max-time 120 http://127.0.0.1:11434/api/generate \
+          -H 'Content-Type: application/json' \
+          -d '{"model":"qwen3:8b","keep_alive":-1}' >/dev/null
+      fi
+    '';
+  };
+
+  systemd.timers.ollama-resident = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*:0/5";
+      Persistent = true;
+    };
+  };
+
+  services.open-webui = {
+    enable = true;
+    port = 3000;
+    host = "0.0.0.0";
+    environment = {
+      OLLAMA_BASE_URL = "http://127.0.0.1:11434";
+    };
+  };
+
+  # 11434 is opened by services.ollama.openFirewall above; 3000 is ours.
+  networking.firewall.allowedTCPPorts = [ 3000 ];
+
+  # Addressing is static because a q35 NIC's name cannot be predicted the way
+  # pm-vm-home's ens18 could, so the NIC is matched by MAC (VM_MAC: the same
+  # value S106's `qm create` sets on the virtio NIC).
+  networking.useDHCP = false;
+  networking.useNetworkd = true;
+  systemd.network.networks."10-lan" = {
+    matchConfig.MACAddress = "BC:24:11:0F:5A:24";
+    address = [ "192.168.86.124/24" ];
+    routes = [ { Gateway = "192.168.86.1"; } ];
+    networkConfig = {
+      DHCP = "no";
+      IPv6AcceptRA = false;
+    };
+  };
+}
