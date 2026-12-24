@@ -129,6 +129,31 @@ in
     OLLAMA_KEEP_ALIVE = "5m";
   };
 
+  # The nvidia kernel module is auto-loaded asynchronously by udev at boot. On
+  # VM 124's first GPU boot ollama.service started one second before it
+  # (22:06:26 vs 22:06:27). That loses the GPU twice: the CUDA library is not
+  # there yet, and the unit runs with DevicePolicy=closed whose DeviceAllow=
+  # names systemd resolves against /proc/devices when the unit's cgroup is
+  # realized (before ExecStartPre), so a late module can leave the device
+  # filter incomplete. Load the modules before the unit and wait for their
+  # device nodes; fail loudly if they never appear.
+  systemd.services.ollama = {
+    wants = [ "modprobe@nvidia.service" "modprobe@nvidia_uvm.service" ];
+    after = [ "modprobe@nvidia.service" "modprobe@nvidia_uvm.service" ];
+    serviceConfig.ExecStartPre = [
+      (pkgs.writeShellScript "ollama-wait-for-nvidia" ''
+        for _ in $(seq 1 30); do
+          if [ -e /dev/nvidia0 ] && [ -e /dev/nvidiactl ] && [ -e /dev/nvidia-uvm ]; then
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "ollama-wait-for-nvidia: /dev/nvidia* not present after 30s" >&2
+        exit 1
+      '')
+    ];
+  };
+
   # Keep the resident model (Qwen3 8B, D2) loaded. Ollama has no native
   # "resident" model: keep-alive applies to whatever is loaded, so every five
   # minutes this preloads the resident model with keep_alive=-1 when nothing
