@@ -1582,6 +1582,10 @@ in
           # one command away: `/model dsflash`. Its ID on the platform API is
           # `deepseek-flash`, not the reseller spelling used above.
           dsflash = "deepseek/deepseek-flash";
+          # Local Ollama on the Tesla P4 VM: `/model local` switches a chat to
+          # the 64K Gemma 4 model for that session only. The same model is the
+          # last, cloud-independent conversation fallback.
+          local = "ollama/gemma4:e4b";
         };
       };
 
@@ -1863,13 +1867,6 @@ in
         "commute" = {
           type = "exec";
           command = "/var/lib/hermes/.hermes/scripts/ops/commute-now.py";
-        };
-        # Switch the current chat to the local Ollama model. This is a
-        # session-scoped `/model` switch, so `/model reset` or a new chat
-        # returns to the configured cloud default.
-        "local" = {
-          type = "alias";
-          target = "/model gemma4:e4b --provider ollama --session";
         };
       };
 
@@ -2473,13 +2470,15 @@ in
   # loudly instead of skipping, and a swapped-in symlink matches nothing: no
   # chown, no chmod, exit 0 — the intended no-op, though it leaves no trace in the
   # activation log. The chown re-asserts the ownership the module declares.
-  # One-time cleanup of the retired Codex aliases and reasoning override. The
-  # upstream config merge only adds and overwrites keys, so removing them from
-  # this file left them live in the mutable config. This deletes exactly those
-  # entries, keeps every other key, and preserves the file's owner and mode.
-  # It is idempotent and never blocks activation. Remove this activation step
-  # after one successful rebuild has verified the entries are gone.
-  system.activationScripts.hermes-prune-codex-aliases = {
+  # One-time cleanup of retired config entries: the Codex aliases, the old
+  # reasoning override, and the `/local` quick-command alias that desktop
+  # refused. The upstream config merge only adds and overwrites keys, so
+  # removing them from this file left them live in the mutable config. This
+  # deletes exactly those entries, keeps every other key, and preserves the
+  # file's owner and mode. It is idempotent and never blocks activation.
+  # Remove this activation step after one successful rebuild has verified the
+  # entries are gone.
+  system.activationScripts.hermes-prune-retired-config = {
     deps = [ "hermes-agent-setup" ];
     text = ''
       hermes_cfg=/var/lib/hermes/.hermes/config.yaml
@@ -2500,6 +2499,10 @@ from pathlib import Path
 RETIRED_ALIASES = {"luna", "sol"}
 CODEX_PREFIX = "openai-codex/"
 RETIRED_OVERRIDE_KEY = "gpt-6-luna"
+RETIRED_LOCAL_TARGETS = {
+    "/model gemma4:e4b --provider ollama --session",
+    "/model qwen3:8b --provider ollama --session",
+}
 
 
 def block_end(lines, start, indent):
@@ -2588,33 +2591,36 @@ def main():
     # regular file.
     path = Path(os.path.realpath(raw_path))
     if not path.is_file():
-        print("hermes-prune-codex-aliases: no config file, nothing to do")
+        print("hermes-prune-retired-config: no config file, nothing to do")
         return 0
 
     try:
         original = path.read_text(encoding="utf-8-sig")
     except Exception as exc:
-        print(f"hermes-prune-codex-aliases: unreadable config, skipped ({exc.__class__.__name__})")
+        print(f"hermes-prune-retired-config: unreadable config, skipped ({exc.__class__.__name__})")
         return 0
     try:
         before = yaml.safe_load(original)
     except Exception as exc:
-        print(f"hermes-prune-codex-aliases: unparsable config, skipped ({exc.__class__.__name__})")
+        print(f"hermes-prune-retired-config: unparsable config, skipped ({exc.__class__.__name__})")
         return 0
     if not isinstance(before, dict):
-        print("hermes-prune-codex-aliases: config is not a mapping, skipped")
+        print("hermes-prune-retired-config: config is not a mapping, skipped")
         return 0
 
     model = before.get("model")
     aliases = model.get("aliases") if isinstance(model, dict) else None
     agent = before.get("agent")
     overrides = agent.get("reasoning_overrides") if isinstance(agent, dict) else None
+    quick = before.get("quick_commands")
+    local_quick = quick.get("local") if isinstance(quick, dict) else None
 
     lines = original.splitlines(keepends=True)
     notes = []
     warnings = []
     removed_aliases = set()
     removed_override = False
+    removed_local_quick = False
 
     if isinstance(aliases, dict):
         for key in sorted(RETIRED_ALIASES):
@@ -2656,22 +2662,38 @@ def main():
     else:
         notes.append("reasoning_overrides: no mapping to prune")
 
-    for note in notes:
-        print(f"hermes-prune-codex-aliases: {note}")
-    for warning in warnings:
-        print(f"hermes-prune-codex-aliases: WARNING {warning}")
+    if isinstance(quick, dict) and "local" in quick:
+        target = str(local_quick.get("target") or "").strip() if isinstance(local_quick, dict) else ""
+        if isinstance(local_quick, dict) and local_quick.get("type") == "alias" and target in RETIRED_LOCAL_TARGETS:
+            span = find_child(lines, "quick_commands:", "local:")
+            if span is None:
+                warnings.append("quick command local: its block was not found, so it is still live")
+            else:
+                start, end = span
+                lines = lines[:start] + lines[end:]
+                removed_local_quick = True
+                notes.append("quick command local: removed")
+        else:
+            notes.append("quick command local: kept, it is no longer the retired alias")
+    else:
+        notes.append("quick command local: already absent")
 
-    if not removed_aliases and not removed_override:
+    for note in notes:
+        print(f"hermes-prune-retired-config: {note}")
+    for warning in warnings:
+        print(f"hermes-prune-retired-config: WARNING {warning}")
+
+    if not removed_aliases and not removed_override and not removed_local_quick:
         return 0
 
     updated = "".join(lines)
     try:
         after = yaml.safe_load(updated)
     except Exception as exc:
-        print(f"hermes-prune-codex-aliases: edit would not parse, skipped ({exc.__class__.__name__})")
+        print(f"hermes-prune-retired-config: edit would not parse, skipped ({exc.__class__.__name__})")
         return 0
     if not isinstance(after, dict):
-        print("hermes-prune-codex-aliases: edit is not a mapping, skipped")
+        print("hermes-prune-retired-config: edit is not a mapping, skipped")
         return 0
 
     # Prove the edit did exactly what was intended: the whole document must
@@ -2684,17 +2706,20 @@ def main():
     exp_agent = expected.get("agent")
     if isinstance(exp_agent, dict) and isinstance(exp_agent.get("reasoning_overrides"), dict) and removed_override:
         exp_agent["reasoning_overrides"].pop(RETIRED_OVERRIDE_KEY, None)
+    exp_quick = expected.get("quick_commands")
+    if isinstance(exp_quick, dict) and removed_local_quick:
+        exp_quick.pop("local", None)
     if after != expected:
-        print("hermes-prune-codex-aliases: edit would change more than the retired entries, skipped")
+        print("hermes-prune-retired-config: edit would change more than the retired entries, skipped")
         return 0
 
     # Re-read to be sure the file did not change under us since we parsed it.
     try:
         if path.read_text(encoding="utf-8-sig") != original:
-            print("hermes-prune-codex-aliases: config changed during the prune, skipped")
+            print("hermes-prune-retired-config: config changed during the prune, skipped")
             return 0
     except Exception as exc:
-        print(f"hermes-prune-codex-aliases: unreadable config, skipped ({exc.__class__.__name__})")
+        print(f"hermes-prune-retired-config: unreadable config, skipped ({exc.__class__.__name__})")
         return 0
 
     # Write atomically, carrying the original owner and mode onto the new file.
@@ -2702,7 +2727,7 @@ def main():
         st = path.stat()
         fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     except Exception as exc:
-        print(f"hermes-prune-codex-aliases: could not stage a new file, skipped ({exc.__class__.__name__})")
+        print(f"hermes-prune-retired-config: could not stage a new file, skipped ({exc.__class__.__name__})")
         return 0
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -2714,7 +2739,7 @@ def main():
         # mtime notices the change.
         os.utime(path, None)
     except Exception as exc:
-        print(f"hermes-prune-codex-aliases: write failed, skipped ({exc.__class__.__name__})")
+        print(f"hermes-prune-retired-config: write failed, skipped ({exc.__class__.__name__})")
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -2726,19 +2751,25 @@ def main():
     try:
         final = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     except Exception as exc:
-        print(f"hermes-prune-codex-aliases: WARNING could not re-read the config to verify ({exc.__class__.__name__})")
+        print(f"hermes-prune-retired-config: WARNING could not re-read the config to verify ({exc.__class__.__name__})")
         return 0
     still_present = []
     final_model = final.get("model") if isinstance(final, dict) else None
     final_aliases = final_model.get("aliases") if isinstance(final_model, dict) else None
     final_agent = final.get("agent") if isinstance(final, dict) else None
     final_overrides = final_agent.get("reasoning_overrides") if isinstance(final_agent, dict) else None
+    final_quick = final.get("quick_commands") if isinstance(final, dict) else None
+    final_local = final_quick.get("local") if isinstance(final_quick, dict) else None
     # Any Codex-bound retired alias still present is a leftover. Repointed
     # aliases are intentionally preserved and are not reported as failures.
     for key in sorted(RETIRED_ALIASES):
         value = final_aliases.get(key) if isinstance(final_aliases, dict) else None
         if isinstance(value, str) and value.startswith(CODEX_PREFIX):
             still_present.append(f"alias {key}")
+    # The old /local quick command is a leftover only while it still carries
+    # the refused alias target; an intentionally repointed command is kept.
+    if isinstance(final_local, dict) and final_local.get("type") == "alias" and str(final_local.get("target") or "").strip() in RETIRED_LOCAL_TARGETS:
+        still_present.append("quick command local")
     # The override key names a retired model, so any surviving occurrence is a
     # leftover whether or not this run believed it removed one, and wherever
     # in the document it sits.
@@ -2746,16 +2777,16 @@ def main():
         still_present.append(f"override {RETIRED_OVERRIDE_KEY} at {where}")
     if still_present:
         joined = ", ".join(still_present)
-        print(f"hermes-prune-codex-aliases: WARNING retired entries are still present: {joined}")
+        print(f"hermes-prune-retired-config: WARNING retired entries are still present: {joined}")
         return 0
 
-    print("hermes-prune-codex-aliases: retired entries removed")
+    print("hermes-prune-retired-config: retired entries removed")
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
-' "$hermes_cfg" || echo "hermes-prune-codex-aliases: warning, step failed (non-fatal)" >&2
+' "$hermes_cfg" || echo "hermes-prune-retired-config: warning, step failed (non-fatal)" >&2
       fi
     '';
   };
