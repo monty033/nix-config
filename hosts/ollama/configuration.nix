@@ -173,11 +173,12 @@ in
     ];
   };
 
-  # Keep the resident model (Qwen3 8B, D2) loaded. Ollama has no native
-  # "resident" model: keep-alive applies to whatever is loaded, so every five
-  # minutes this preloads the resident model with keep_alive=-1 when nothing
-  # else is loaded. It never evicts an in-use specialist and does nothing before
-  # S23 pulls the model.
+  # Keep the resident model (Gemma 4 E4B at Hermes' 64K window) loaded. Ollama
+  # has no native "resident" model: keep-alive applies to whatever is loaded,
+  # so every five minutes this preloads the resident model with keep_alive=-1
+  # when nothing else is loaded. It never evicts an in-use specialist and does
+  # nothing until the model is present. The explicit num_ctx keeps it ready at
+  # 64K; the VM's global OLLAMA_CONTEXT_LENGTH stays 8192 for other clients.
   systemd.services.ollama-resident = {
     description = "Preload the resident Ollama model when idle";
     after = [ "ollama.service" ];
@@ -190,10 +191,10 @@ in
       ps=$(curl -fsS --max-time 10 http://127.0.0.1:11434/api/ps) || exit 0
       loaded=$(printf '%s' "$ps" | jq -r '.models | length') || exit 0
       if [ "$loaded" = "0" ] && curl -fsS --max-time 10 http://127.0.0.1:11434/api/tags \
-           | jq -e '.models[]? | select(.name == "qwen3:8b")' >/dev/null 2>&1; then
+           | jq -e '.models[]? | select(.name == "gemma4:e4b")' >/dev/null 2>&1; then
         curl -fsS --max-time 120 http://127.0.0.1:11434/api/generate \
           -H 'Content-Type: application/json' \
-          -d '{"model":"qwen3:8b","keep_alive":-1}' >/dev/null
+          -d '{"model":"gemma4:e4b","keep_alive":-1,"options":{"num_ctx":65536}}' >/dev/null
       fi
     '';
   };
