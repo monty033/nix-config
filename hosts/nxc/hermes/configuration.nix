@@ -249,6 +249,10 @@ let
     # The Claude Agent provider takes its model list from the Claude Code CLI
     # installed on this host; `opus` is the alias for the newest Opus it offers.
     model = "claude-agent/opus";
+    # Local Ollama on the Tesla P4 VM (VM 124). Discovery uses the native
+    # Ollama API derived from `/v1`; models appear under `ollama/<name>` in
+    # `/models`, without changing the root default or agent models.
+    providers.ollama.settings.baseURL = "http://192.168.86.113:11434/v1";
     # What a client gets when it names no agent. `build` is the direct-working
     # agent, so a session started by hand does not inherit orchestration rules it
     # did not ask for; switch an individual session to `orchestrator` when the team
@@ -1105,6 +1109,10 @@ in
       # look like a no-op until an unrelated change restarted the unit.
       (builtins.toJSON config.services.hermes-agent.settings.model)
       (builtins.toJSON config.services.hermes-agent.settings.delegation)
+      # The provider table carries the local Ollama endpoint; like model, a
+      # change rewrites config.yaml and only lands on the running gateway at
+      # restart.
+      (builtins.toJSON config.services.hermes-agent.settings.providers)
       # Auxiliary lanes and the fallback chain are settings blocks of their own,
       # so a change to either must restart the unit, exactly as a change to the
       # model or delegation blocks does.
@@ -1513,6 +1521,25 @@ in
         coreToolsets = [ "hermes-cli" "files" "web" "computer" "memory" ];
       in
       {
+      # Local Ollama on the Tesla P4 VM (VM 124), reachable over the LAN.
+      # `base_url` includes `/v1` because Hermes calls the OpenAI-compatible
+      # endpoint; the provider is keyless. The model's context length matches
+      # the VM's OLLAMA_CONTEXT_LENGTH (8192) so Hermes budgets to the same
+      # window the server actually serves. This does not change the default
+      # route; it makes the model selectable under `/model` and available to
+      # the fallback chain below.
+      providers = {
+        ollama = {
+          name = "Local Ollama";
+          base_url = "http://192.168.86.113:11434/v1";
+          models = {
+            "qwen3:8b" = {
+              context_length = 8192;
+            };
+          };
+        };
+      };
+
       # Default conversation model is DeepSeek V4.1 Flash served through OpenCode
       # Go (provider `opencode-go`), the reseller route. The gateway ID there is
       # `deepseek-v4.1-flash`; the separate `deepseek` provider (the DeepSeek API)
@@ -1623,11 +1650,15 @@ in
       # rather than leaving the family. Then Haiku on the subscription provider,
       # then MiniMax M3.1, which also carries the auxiliary lanes. On the
       # platform API the ID is `deepseek-flash`, not the reseller spelling the
-      # default uses.
+      # default uses. Last is the keyless local Ollama model: slower and weaker
+      # than the cloud routes, so only reached when every cloud provider is
+      # unavailable, but independent of cloud auth and quotas. Its context is
+      # capped at the VM's 8192-token serving window in `providers.ollama`.
       fallback_providers = [
         { provider = "deepseek"; model = "deepseek-flash"; }
         { provider = "claude-subscription-directsdk-experimental"; model = "claude-haiku-5-5"; }
         { provider = "minimax"; model = "MiniMax-M3.1-Flash"; }
+        { provider = "ollama"; model = "qwen3:8b"; }
       ];
 
       # Mixture of Agents presets. Each keeps two reference models and one
@@ -1830,6 +1861,13 @@ in
         "commute" = {
           type = "exec";
           command = "/var/lib/hermes/.hermes/scripts/ops/commute-now.py";
+        };
+        # Switch the current chat to the local Ollama model. This is a
+        # session-scoped `/model` switch, so `/model reset` or a new chat
+        # returns to the configured cloud default.
+        "local" = {
+          type = "alias";
+          target = "/model qwen3:8b --provider ollama --session";
         };
       };
 
