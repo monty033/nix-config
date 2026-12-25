@@ -1281,6 +1281,21 @@ in
     group = "users";
     mode = "0400";
   };
+  # The webhook adapter takes the route's HMAC secret value from config, not a
+  # path, and the shared secret file is the bare token (the VM notifier reads it
+  # raw too). Render a unit EnvironmentFile that assigns the token to a named
+  # variable, then reference that variable from the route through Hermes's
+  # ${env:...} config expansion. The rendered file is root-only because systemd
+  # reads EnvironmentFile before starting the unit.
+  sops.templates."hermes-hw-drift-webhook.env" = {
+    content = ''
+      HERMES_WEBHOOK_HW_DRIFT=${config.sops.placeholder."hermes-webhook-hw-drift"}
+    '';
+    owner = "root";
+    group = "root";
+    mode = "0400";
+    restartUnits = [ "hermes-agent.service" ];
+  };
   # S113: hermes runs the Gotify+webhook drift notifier as the hermes user.
   sops.secrets."hw-drift-gotify-token" = {
     owner = "hermes";
@@ -2191,7 +2206,7 @@ in
                 secret = config.sops.secrets."hermes-webhook".path;
               };
               "hw-drift" = {
-                secret = config.sops.secrets."hermes-webhook-hw-drift".path;
+                secret = "\${env:HERMES_WEBHOOK_HW_DRIFT}";
                 # The webhook adapter gives static routes precedence over a
                 # same-named dynamic subscription, so the effective prompt
                 # lives here; the `hw-drift` subscription carries the same
@@ -2273,6 +2288,7 @@ in
   systemd.services.hermes-agent.serviceConfig.EnvironmentFile = [
     config.sops.secrets."hermes-proton-env".path
     config.sops.secrets."hermes-signal-env".path
+    config.sops.templates."hermes-hw-drift-webhook.env".path
   ];
   # The Signal platform talks to a separate unit, so order after it as well:
   # the first connect at boot should not race the daemon's own startup. The
