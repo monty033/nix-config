@@ -1281,14 +1281,16 @@ in
     group = "users";
     mode = "0400";
   };
-  # The webhook adapter takes the route's HMAC secret value from config, not a
-  # path, and the shared secret file is the bare token (the VM notifier reads it
-  # raw too). Render a unit EnvironmentFile that assigns the token to a named
-  # variable, then reference that variable from the route through Hermes's
-  # ${env:...} config expansion. The rendered file is root-only because systemd
-  # reads EnvironmentFile before starting the unit.
-  sops.templates."hermes-hw-drift-webhook.env" = {
+  # The webhook adapter takes each route's HMAC secret value from config, not
+  # a path, and both shared secret files hold bare tokens (the VM notifier
+  # reads its file raw too). Render one unit EnvironmentFile that assigns both
+  # tokens to named variables, then reference those variables from the routes
+  # and global fallback through Hermes's ${env:...} config expansion. The
+  # rendered file is root-only because systemd reads EnvironmentFile before
+  # starting the unit.
+  sops.templates."hermes-webhooks.env" = {
     content = ''
+      HERMES_WEBHOOK=${config.sops.placeholder."hermes-webhook"}
       HERMES_WEBHOOK_HW_DRIFT=${config.sops.placeholder."hermes-webhook-hw-drift"}
     '';
     owner = "root";
@@ -2200,10 +2202,10 @@ in
           extra = {
             host = "0.0.0.0";
             port = 8644;
-            secret = config.sops.secrets."hermes-webhook".path;
+            secret = "\${env:HERMES_WEBHOOK}";
             routes = {
               "ha-alert" = {
-                secret = config.sops.secrets."hermes-webhook".path;
+                secret = "\${env:HERMES_WEBHOOK}";
               };
               "hw-drift" = {
                 secret = "\${env:HERMES_WEBHOOK_HW_DRIFT}";
@@ -2288,7 +2290,7 @@ in
   systemd.services.hermes-agent.serviceConfig.EnvironmentFile = [
     config.sops.secrets."hermes-proton-env".path
     config.sops.secrets."hermes-signal-env".path
-    config.sops.templates."hermes-hw-drift-webhook.env".path
+    config.sops.templates."hermes-webhooks.env".path
   ];
   # The Signal platform talks to a separate unit, so order after it as well:
   # the first connect at boot should not race the daemon's own startup. The
