@@ -64,7 +64,18 @@
       PAPERLESS_CONSUMER_STABILITY_DELAY = 30;
       PAPERLESS_CONSUMER_DELETE_DUPLICATES = true;
       PAPERLESS_ARCHIVE_FILE_GENERATION = "always";
-      PAPERLESS_AI_ENABLED = false;
+
+      # Native AI (Paperless 3.x) backed by the homelab Ollama server's gemma4.
+      PAPERLESS_AI_ENABLED = true;
+      PAPERLESS_AI_LLM_BACKEND = "ollama";
+      PAPERLESS_AI_LLM_ENDPOINT = "http://192.168.86.113:11434";
+      PAPERLESS_AI_LLM_MODEL = "gemma4:e4b";
+      # Must equal num_ctx in hosts/ollama/configuration.nix (ollama-resident).
+      # Any other value makes Ollama reload gemma4 and drops Hermes' 96K copy.
+      PAPERLESS_AI_LLM_CONTEXT_SIZE = 98304;
+      PAPERLESS_AI_LLM_REQUEST_TIMEOUT = 300;
+      PAPERLESS_AI_LLM_ALLOW_INTERNAL_ENDPOINTS = true;
+      PAPERLESS_AI_LLM_EXTRA_PARAMS = { temperature = 0.2; };
 
       # Use scratch directory on same filesystem as media/consume to avoid
       # PrivateTmp isolation issues with temp files
