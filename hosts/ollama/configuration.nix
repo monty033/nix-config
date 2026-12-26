@@ -173,12 +173,12 @@ in
     ];
   };
 
-  # Keep the resident model (Gemma 4 E4B at Hermes' 64K window) loaded. Ollama
+  # Keep the resident model (Gemma 4 E4B at 96K context) loaded. Ollama
   # has no native "resident" model: keep-alive applies to whatever is loaded,
   # so every five minutes this preloads the resident model with keep_alive=-1
   # when nothing else is loaded. It never evicts an in-use specialist and does
   # nothing until the model is present. The explicit num_ctx keeps it ready at
-  # 64K; the VM's global OLLAMA_CONTEXT_LENGTH stays 8192 for other clients.
+  # 96K; the VM's global OLLAMA_CONTEXT_LENGTH stays 8192 for other clients.
   systemd.services.ollama-resident = {
     description = "Preload the resident Ollama model when idle";
     after = [ "ollama.service" ];
@@ -194,7 +194,7 @@ in
            | jq -e '.models[]? | select(.name == "gemma4:e4b")' >/dev/null 2>&1; then
         curl -fsS --max-time 120 http://127.0.0.1:11434/api/generate \
           -H 'Content-Type: application/json' \
-          -d '{"model":"gemma4:e4b","keep_alive":-1,"options":{"num_ctx":65536}}' >/dev/null
+          -d '{"model":"gemma4:e4b","keep_alive":-1,"options":{"num_ctx":98304}}' >/dev/null
       fi
     '';
   };
