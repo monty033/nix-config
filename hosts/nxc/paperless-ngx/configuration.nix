@@ -46,13 +46,6 @@
 
   services.openssh.enable = true;
 
-  # SOPS secrets configuration
-  sops = {
-    secrets = {
-      "paperless-ai-env" = {};
-    };
-  };
-
   # Enable PostgreSQL for paperless database
   services.postgresql = {
     enable = true;
@@ -69,12 +62,6 @@
   };
   extra-services.host-checkin.enable = true;
   extra-services.mount_general.enable = true;
-
-  # Enable Podman for running paperless-ai OCI container
-  virtualisation.podman = {
-    enable = true;
-    defaultNetwork.settings.dns_enabled = true;
-  };
 
   # Paperless-ngx service
   services.paperless = {
@@ -111,53 +98,11 @@
       # Store files in dated folders (added date) with created-date-prefixed title filenames
       PAPERLESS_FILENAME_FORMAT = "{{ added_year }}-{{ added_month }}-{{ added_day }}/{{ created_year }}-{{ created_month }}-{{ created_day }}_{{ title }}";
 
-      # AI configuration - points to paperless-ai container
-      # Uncomment once paperless-ai is configured
-      PAPERLESS_AI_ENABLED = true;
-      PAPERLESS_AI_URL = "http://localhost:8000";
-    };
-  };
-
-  # Paperless-ai as OCI Container
-  # This provides AI-powered document classification and processing
-  # Source: https://github.com/clusterzx/paperless-ai
-  virtualisation.oci-containers = {
-    backend = "podman";
-    containers.paperless-ai = {
-      image = "clusterzx/paperless-ai:latest";
-
-      # Ports 3000 (web UI) and 8000 (RAG API) are exposed directly via --network=host
-
-      volumes = [
-        "/mnt/general/paperless-ngx/media:/app/data/media:ro"  # Read-only access to paperless documents on NFS
-        "/var/lib/paperless-ai:/app/data"                     # Persistent storage for app data, models, and database
-      ];
-
-      extraOptions = [ "--network=host" ];
-
-      environment = {
-        # Paperless-ngx connection — app expects PAPERLESS_API_URL with /api suffix
-        PAPERLESS_API_URL = "http://localhost:28981/api";
-
-        # Paperless username for the API token owner
-        PAPERLESS_USERNAME = "admin";
-
-        # AI provider configuration
-        AI_PROVIDER = "ollama";
-        OLLAMA_API_URL = "http://192.168.86.113:11434";
-        OLLAMA_MODEL = "mistral:latest";
-      };
-
-      # Use sops secret for API token
-      environmentFiles = [
-        config.sops.secrets.paperless-ai-env.path
-      ];
     };
   };
 
   # Create necessary directories
   systemd.tmpfiles.rules = [
-    "d /var/lib/paperless-ai 0755 paperless paperless -"
     "d /mnt/general 0750 paperless paperless -"
     "d /mnt/general/paperless-ngx/scratch 0750 paperless paperless -"
   ];
@@ -180,34 +125,9 @@
   systemd.services.paperless-consumer.serviceConfig.ReadWritePaths = [ "/mnt/general/paperless-ngx/scratch" ];
   systemd.services.paperless-web.serviceConfig.ReadWritePaths = [ "/mnt/general/paperless-ngx/scratch" ];
 
-  # Write the .env file that paperless-ai reads for configuration.
-  # The app's isConfigured() check reads this file directly rather than process env.
-  systemd.services.paperless-ai-write-env = {
-    description = "Write paperless-ai .env configuration file";
-    wantedBy = [ "podman-paperless-ai.service" ];
-    before = [ "podman-paperless-ai.service" ];
-    after = [ "sops-install-secrets.service" ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-    };
-    script = ''
-      TOKEN=$(grep PAPERLESS_API_TOKEN ${config.sops.secrets.paperless-ai-env.path} | cut -d= -f2)
-      printf 'PAPERLESS_API_URL=http://localhost:28981/api\nPAPERLESS_API_TOKEN=%s\nPAPERLESS_USERNAME=admin\nAI_PROVIDER=ollama\nOLLAMA_API_URL=http://192.168.86.113:11434\nOLLAMA_MODEL=mistral:latest\n' "$TOKEN" > /var/lib/paperless-ai/.env
-    '';
-  };
-
-  # Ensure paperless-ai container starts after paperless service
-  systemd.services.podman-paperless-ai = {
-    requires = [ "paperless-consumer.service" "paperless-ai-write-env.service" ];
-    after = [ "paperless-consumer.service" "paperless-ai-write-env.service" ];
-  };
-
   # Open firewall ports
   networking.firewall.allowedTCPPorts = [
     28981  # Paperless-ngx web UI
-    3000   # Paperless-ai Web UI (setup and management)
-    8000   # Paperless-ai RAG API
   ];
 
   system.stateVersion = "25.11";
