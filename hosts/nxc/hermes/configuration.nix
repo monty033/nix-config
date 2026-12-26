@@ -1524,19 +1524,21 @@ in
       # Local Ollama on the Tesla P4 VM (VM 124), reachable over the LAN.
       # `base_url` includes `/v1` because Hermes calls the OpenAI-compatible
       # endpoint; the provider is keyless. Hermes rejects agent models below a
-      # 64K context window, so Gemma 4 E4B is requested at 65536 via the
-      # per-request `ollama_num_ctx`; the VM's global OLLAMA_CONTEXT_LENGTH of
-      # 8192 still applies to clients that do not send one. This does not change
-      # the default route; it makes the model selectable under `/model` and
-      # available to the fallback chain below.
+      # 64K context window. The installed `gemma4:e4b` model carries a
+      # model-default `num_ctx` of 98304 (Ollama's OpenAI-compatible endpoint
+      # ignores per-request context options), so Hermes budgets to the same 96K
+      # window; the VM's global OLLAMA_CONTEXT_LENGTH of 8192 still applies to
+      # other clients. This does not change the default route; it makes the
+      # model selectable under `/model` and available to the fallback chain
+      # below.
       providers = {
         ollama = {
           name = "Local Ollama";
           base_url = "http://192.168.86.113:11434/v1";
           models = {
             "gemma4:e4b" = {
-              context_length = 65536;
-              ollama_num_ctx = 65536;
+              context_length = 98304;
+              ollama_num_ctx = 98304;
             };
           };
         };
@@ -1583,7 +1585,7 @@ in
           # `deepseek-flash`, not the reseller spelling used above.
           dsflash = "deepseek/deepseek-flash";
           # Local Ollama on the Tesla P4 VM: `/model local` switches a chat to
-          # the 64K Gemma 4 model for that session only. The same model is the
+          # the 96K Gemma 4 model for that session only. The same model is the
           # last, cloud-independent conversation fallback.
           local = "ollama/gemma4:e4b";
         };
@@ -1658,7 +1660,7 @@ in
       # platform API the ID is `deepseek-flash`, not the reseller spelling the
       # default uses. Last is the keyless local Ollama model: slower and weaker
       # than the cloud routes, so only reached when every cloud provider is
-      # unavailable, but independent of cloud auth and quotas. It uses the 64K
+      # unavailable, but independent of cloud auth and quotas. It uses the 96K
       # model window declared in `providers.ollama`.
       fallback_providers = [
         { provider = "deepseek"; model = "deepseek-flash"; }
