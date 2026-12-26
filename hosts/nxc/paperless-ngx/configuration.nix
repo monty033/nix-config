@@ -1,8 +1,10 @@
 { config, pkgs, modulesPath, inputs, outputs, ... }:
 
 {
+  disabledModules = [ "services/misc/paperless.nix" ];
   imports = [
     (modulesPath + "/virtualisation/proxmox-lxc.nix")
+    "${inputs.nixpkgs-unstable}/nixos/modules/services/misc/paperless.nix"
   ];
 
   networking.hostName = "paperless-ngx";
@@ -12,37 +14,6 @@
     max-jobs = 1;  # Limit parallel builds to reduce memory usage
     cores = 2;     # Limit cores per build
   };
-
-  # Disable tests for memory-intensive packages to prevent OOM during build
-  nixpkgs.overlays = [
-    (final: prev: {
-      # Disable tests for paperless-ngx itself
-      paperless-ngx = prev.paperless-ngx.overrideAttrs (old: {
-        doCheck = false;
-        doInstallCheck = false;
-        dontCheck = true;
-      });
-
-      # Disable tests for ocrmypdf dependency
-      pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
-        (pyfinal: pyprev: {
-          ocrmypdf = pyprev.ocrmypdf.overridePythonAttrs (old: {
-            doCheck = false;
-            doInstallCheck = false;
-            dontCheck = true;
-            # Preserve the override method for paperless-ngx to use
-            passthru = (old.passthru or {}) // {
-              override = args: (pyprev.ocrmypdf.override args).overridePythonAttrs (_: {
-                doCheck = false;
-                doInstallCheck = false;
-                dontCheck = true;
-              });
-            };
-          });
-        })
-      ];
-    })
-  ];
 
   services.openssh.enable = true;
 
@@ -66,6 +37,9 @@
   # Paperless-ngx service
   services.paperless = {
     enable = true;
+    package = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.paperless-ngx;
+    # All OCR languages, so the package is identical to the cached build.
+    tesseractLanguages = null;
     address = "0.0.0.0";
     port = 28981;
 
@@ -76,20 +50,21 @@
     settings = {
       PAPERLESS_URL = "https://paperless.montycasa.net";
       PAPERLESS_OCR_LANGUAGE = "eng";
-      PAPERLESS_OCR_LANGUAGES = "eng";
       PAPERLESS_TIME_ZONE = "America/New_York";
 
       # Use PostgreSQL database (via Unix socket)
+      PAPERLESS_DBENGINE = "postgresql";
       PAPERLESS_DBHOST = "/run/postgresql";
       PAPERLESS_DBNAME = "paperless";
       PAPERLESS_DBUSER = "paperless";
 
-      # Enable consumption directory polling
-      PAPERLESS_CONSUMER_POLLING = 60;
-
+      PAPERLESS_CONSUMER_POLLING_INTERVAL = 60;
       # Wait 30 seconds after detecting a file before processing
       # Helps with large files on NFS that take time to fully write
-      PAPERLESS_CONSUMER_INOTIFY_DELAY = 30;
+      PAPERLESS_CONSUMER_STABILITY_DELAY = 30;
+      PAPERLESS_CONSUMER_DELETE_DUPLICATES = true;
+      PAPERLESS_ARCHIVE_FILE_GENERATION = "always";
+      PAPERLESS_AI_ENABLED = false;
 
       # Use scratch directory on same filesystem as media/consume to avoid
       # PrivateTmp isolation issues with temp files
@@ -117,6 +92,10 @@
   systemd.services.paperless-consumer.after = [ "mnt-general.mount" ];
   systemd.services.paperless-web.requires = [ "mnt-general.mount" ];
   systemd.services.paperless-web.after = [ "mnt-general.mount" ];
+
+  # First v3 start re-hashes every document over NFS and rebuilds the search
+  # index inside ExecStartPre. The default timeout would kill it in a loop.
+  systemd.services.paperless-scheduler.serviceConfig.TimeoutStartSec = "infinity";
 
   # Allow paperless services to write to the scratch directory on NFS
   # (ProtectSystem=strict makes everything read-only except ReadWritePaths)
