@@ -21,6 +21,9 @@ services:
     network_mode: host
     restart: unless-stopped
     read_only: true
+    tmpfs:
+      - /run
+      - /var/lock
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     device_cgroup_rules:
@@ -35,6 +38,9 @@ services:
     network_mode: host
     restart: unless-stopped
     read_only: true
+    tmpfs:
+      - /run
+      - /var/lock
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     device_cgroup_rules:
