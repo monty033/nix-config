@@ -1437,6 +1437,9 @@ in
       # Keep Mnemosyne data under the Hermes state directory, not ~/.mnemosyne
       # or the disposable plugin virtualenv.
       MNEMOSYNE_HOME = "/var/lib/hermes/.hermes/mnemosyne";
+      # Cap each auto-prefetched memory: full content made the per-turn
+      # memory block ~12 KB, costing ~3.8K uncached tokens on every local turn.
+      MNEMOSYNE_PREFETCH_CONTENT_CHARS = "1200";
 
       # WhatsApp is intentionally unconfigured. No Node.js bridge is installed
       # here, so an enabled adapter cannot be constructed — which is what made
