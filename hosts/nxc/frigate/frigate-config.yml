@@ -63,6 +63,9 @@ review:
   detections:
     required_zones: []
 
+birdseye:
+  enabled: false
+
 timestamp_style:
   position: tr
 
