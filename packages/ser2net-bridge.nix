@@ -4,24 +4,25 @@
 # container digest is reproducible: a config change is a new image with a new
 # digest, and TrueNAS holds no hand-edited state that can drift.
 #
-# One image carries ser2net plus two baked configs (zigbee 6638, zwave 6639),
-# both disabled until their migration phase. The compose app runs two services
+# One image carries ser2net plus two baked configs (zigbee 6638, zwave 6639).
+# The Z-Wave connection is enabled now that the stick lives on the NAS
+# (by-id path verified on the NAS: usb-0658_0200-if00 -> /dev/ttyACM0); Zigbee
+# stays disabled until its migration phase. The compose app runs two services
 # from the same image, each selecting its config with `command`.
 #
 # The accepter binds to one address, never 0.0.0.0: the bridge hands out raw
 # radio access (Z-Wave can drive locks), so `listenAddress` is the NAS LAN IP.
-# TODO before `enable: on`: restrict 6638/6639 to the HA VM as well - a router
-# ACL or a host firewall rule. TrueNAS SCALE has no persistent host firewall
-# the API manages, so that control must live outside this image.
+# Access to 6638/6639 is restricted to the HA VM (192.168.86.100) by the
+# TrueNAS POSTINIT nftables script (a drop rule for any other source).
 { pkgs, lib }:
 let
-  mkConnectionYaml = { name, listenAddress, port, placeholder, baud ? "115200n81" }:
+  mkConnectionYaml = { name, listenAddress, port, placeholder, baud ? "115200n81", enable ? "off" }:
     pkgs.writeText "ser2net-${name}.yaml" ''
       %YAML 1.1
       ---
       connection: &${name}
         accepter: tcp,${listenAddress},${toString port}
-        enable: off
+        enable: ${enable}
         options:
           kickolduser: true
           max-connections: 1
@@ -37,7 +38,8 @@ let
     name = "zwave";
     listenAddress = "192.168.86.99";
     port = 6639;
-    placeholder = "PLACEHOLDER-ZWAVE";
+    placeholder = "usb-0658_0200-if00";
+    enable = "on";
   };
 in
 pkgs.dockerTools.buildLayeredImage {
