@@ -23,8 +23,9 @@
       description = "Frigate+ model id for the edgetpu detector; null keeps the bundled model.";
     };
   };
-  # Hardware video decoding is host-specific: the LXC has the Intel iGPU (QSV),
-  # a VM without one must decode in software.
+  # Hardware video decoding is host-specific: set hwaccel (for example
+  # preset-vaapi when an Intel iGPU or GVT-g vGPU is passed through) or leave
+  # empty to decode in software.
   options.extra-services.frigate.hwaccel = lib.mkOption {
     type = lib.types.str;
     default = "";
@@ -152,8 +153,10 @@
         then ""
         else config.extra-services.frigate.detector.plusModelId;
       preStart = ''
-        # Create config directory
-        mkdir -p /run/frigate-config
+        # Create the runtime directories here as well. The tmpfiles-setup job
+        # can be dropped when the boot transaction has an ordering cycle, and
+        # podman then refuses to start on the missing snapshots bind source.
+        mkdir -p /run/frigate-config /run/frigate-snapshots
 
         # Load environment variables without letting bash expand $ sequences
         # in the values (source/set -a would treat e.g. a literal "$4" in a
@@ -203,9 +206,18 @@
         fi
       '';
 
-      # Ensure NFS mount is available before starting Frigate
-      requires = [ "mnt-media.mount" ];
-      after = [ "mnt-media.mount" ];
+      # Ensure network mounts and the bind mounts on them are available before
+      # starting Frigate.
+      requires = [
+        "mnt-media.mount"
+        "var-lib-frigate-recordings.mount"
+        "var-lib-frigate-exports.mount"
+      ];
+      after = [
+        "mnt-media.mount"
+        "var-lib-frigate-recordings.mount"
+        "var-lib-frigate-exports.mount"
+      ];
     };
 
     # Poll the kitchen kiosk's snapshot endpoint and write it to a local file.
@@ -240,6 +252,7 @@
 
         snapshot=/run/frigate-snapshots/kitchen.jpg
         temporary="$snapshot.tmp"
+        mkdir -p /run/frigate-snapshots
         consecutive_failures=0
 
         # HTTP 200 is not a picture. A kiosk whose camera is unavailable answers
@@ -308,17 +321,21 @@
     # Keep the container's explicit device and group flags; the shared module
     # supplies the same host-specific numeric values declaratively.
 
-    # Bind mount NFS recordings and exports to Frigate directories
+    # Bind mount NFS recordings and exports to Frigate directories. _netdev
+    # keeps these local bind mounts in the remote-fs transaction: their source
+    # NFS mount waits for network-online.target, and ordering a local-fs mount
+    # after that pulls local-fs.target into an ordering cycle with the network
+    # targets, which makes systemd drop the tmpfiles-setup job at boot.
     fileSystems."/var/lib/frigate/recordings" = {
       device = "/mnt/media/frigate/recordings";
       fsType = "none";
-      options = [ "bind" ];
+      options = [ "bind" "_netdev" ];
     };
 
     fileSystems."/var/lib/frigate/exports" = {
       device = "/mnt/media/frigate/exports";
       fsType = "none";
-      options = [ "bind" ];
+      options = [ "bind" "_netdev" ];
     };
 
 

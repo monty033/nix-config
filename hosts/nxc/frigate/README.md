@@ -7,9 +7,9 @@ retired LXC definition.
 
 - Installed with nixos-anywhere (disko formats the virtio disk).
 - Address: 192.168.86.116 on the home LAN (took over 116's identity), NIC slotted as ens18 (q35).
-- No iGPU in the VM: OpenVINO/QSV acceleration is not available here. The
-  Coral replaces the detector; video decode runs on the CPU until proved
-  otherwise (see the decoder gate in the plan).
+- Intel iGPU via GVT-g: Stark passes a V5_8 vGPU to this VM, so VAAPI decodes
+  in Frigate (`hwaccel = "preset-vaapi"`). The Coral remains the detector;
+  decode ran on the CPU before the vGPU gate passed on 2026-12-27.
 - The detector loads a Frigate+ model (`plusModelId`). `/var/lib/frigate/model_cache`
   holds it and is a persistent volume: a cold cache re-downloads it at first start,
   which needs network and `PLUS_API_KEY` in `frigate-env`, with no fallback to the
