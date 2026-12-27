@@ -1,0 +1,12 @@
+---
+# GVT-g mdev type exposed to the Frigate VM as hostpci1.
+frigate_host_gvtg_mdev_type: i915-GVTg_V5_8
+
+# Reboot the host automatically when config changes require it to activate
+# GVT-g or IOMMU support. Set false to only stage the change and report it.
+frigate_host_reboot_on_change: true
+frigate_host_reboot_timeout: 600
+
+# Optional override for the Intel integrated GPU PCI address (for example
+# 0000:00:02.0); empty auto-detects the Intel VGA/display controller.
+frigate_host_igpu_bdf: ""
