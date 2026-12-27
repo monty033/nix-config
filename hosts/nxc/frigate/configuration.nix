@@ -31,9 +31,10 @@
   networking.defaultGateway = "192.168.86.1";
   networking.nameservers = [ "192.168.86.1" ];
 
-  # The VM has no iGPU, so the Intel GPU stack the LXC relied on is absent.
-  # Detection comes from the Coral (passed through from Stark); decoding is CPU.
-  hardware.intelGpu.enable = lib.mkForce false;
+  # Intel iGPU: Stark splits its iGPU with GVT-g and passes one V5_8 slice to
+  # this VM as a second PCI device (hostpci1). It provides VAAPI video decode;
+  # detection still runs on the Coral (passed through as hostpci0).
+  hardware.intelGpu.enable = true;
 
   # The initrd must carry virtio_scsi: without it the root disk is invisible
   # at boot and the system drops into emergency mode.
@@ -44,16 +45,15 @@
   # provides the gasket kernel module and the apex udev rule.
   hardware.coral.pcie.enable = true;
 
-  # Frigate on this VM: no iGPU here, so the LXC's OpenVINO detector does not
-  # apply and the detector is chosen through the shared service option.
-  # The Coral Edge TPU (PCIe, /dev/apex_0) is passed through from Stark and is
-  # the only detector on this host.
+  # Frigate on this VM: the Coral Edge TPU (PCIe, /dev/apex_0) is passed
+  # through from Stark and is the only detector on this host.
   extra-services.frigate.detector = {
     type = "edgetpu";
     device = "pci";
     plusModelId = "4baafd19abf44858bc418a5302cc85d4"; # Frigate+ yolov9s base model
   };
-  # No iGPU in the VM: software decoding (the shared default removes the QSV line).
+  # Decode on the GVT-g vGPU via VAAPI; the Coral stays the detector.
+  extra-services.frigate.hwaccel = "preset-vaapi";
   # Same MQTT client id the LXC always used, so the HA integration and the
   # broker see no identity change at cutover.
   extra-services.frigate.mqttClientId = "frigate";
