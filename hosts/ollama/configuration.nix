@@ -143,9 +143,13 @@ in
 
   # The context window and keep-alive the LXC binds today (D2). 8192 matches
   # what 113 is served with; 5m lets a specialist unload after its last use.
+  # One slot and one loaded model keep the 8 GB P4 / 8 GB VM from stacking KV
+  # allocations or silently evicting the resident model.
   services.ollama.environmentVariables = {
     OLLAMA_CONTEXT_LENGTH = "8192";
     OLLAMA_KEEP_ALIVE = "5m";
+    OLLAMA_NUM_PARALLEL = "1";
+    OLLAMA_MAX_LOADED_MODELS = "1";
   };
 
   # The nvidia kernel module is auto-loaded asynchronously by udev at boot. On
