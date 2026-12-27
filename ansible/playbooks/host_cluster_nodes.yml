@@ -65,3 +65,13 @@
     # - name: SETUP PROXMOX NOTIFICATIONS
     #   include_tasks: tasks/setup_proxmox_ve_notifications.yml
     #   when: proxmox_notifications is defined and proxmox_notifications|bool is true      
+
+
+- name: CONFIGURE FRIGATE HOST PREREQUISITES
+  hosts: cluster_nodes
+  become: yes
+  tasks:
+    - name: FRIGATE HOST
+      ansible.builtin.include_role:
+        name: frigate_host
+      when: frigate_host | default(false) | bool

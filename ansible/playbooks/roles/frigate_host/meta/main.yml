@@ -1,0 +1,12 @@
+galaxy_info:
+  role_name: frigate_host
+  author: homelab
+  description: Prepare a Proxmox host to run the NixOS Frigate VM (GVT-g vGPU and IOMMU)
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - trixie
+  galaxy_tags: []
+dependencies: []

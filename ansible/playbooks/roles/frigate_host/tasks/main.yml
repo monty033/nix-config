@@ -1,0 +1,194 @@
+---
+# Prepare a Proxmox host to run the Frigate VM with an Intel GVT-g vGPU slice
+# and a Coral TPU passed through. Run only on hosts with frigate_host: true.
+
+- name: Use the configured iGPU PCI address
+  ansible.builtin.set_fact:
+    frigate_host_igpu: "{{ frigate_host_igpu_bdf }}"
+  when: frigate_host_igpu_bdf | default("") | length > 0
+
+- name: Find the Intel integrated graphics controller
+  ansible.builtin.shell: |
+    set -o pipefail
+    lspci -Dnn | awk '/\[030[02]\]:.*\[8086:/ {print $1; exit}'
+  args:
+    executable: /bin/bash
+  register: frigate_host_lspci_igpu
+  changed_when: false
+  check_mode: false
+  failed_when: frigate_host_lspci_igpu.stdout == ""
+  when: frigate_host_igpu_bdf | default("") | length == 0
+
+- name: Record the detected iGPU PCI address
+  ansible.builtin.set_fact:
+    frigate_host_igpu: "{{ frigate_host_lspci_igpu.stdout }}"
+  when: frigate_host_igpu_bdf | default("") | length == 0
+
+# --- GVT-g kernel configuration -------------------------------------------------
+- name: Enable i915 GVT-g in modprobe.d
+  ansible.builtin.lineinfile:
+    path: /etc/modprobe.d/i915-gvt.conf
+    regexp: '^options\s+i915\s+enable_gvt='
+    line: "options i915 enable_gvt=1"
+    create: true
+    mode: "0644"
+  register: frigate_host_modprobe
+
+- name: Load kvmgt at boot
+  ansible.builtin.lineinfile:
+    path: /etc/modules-load.d/kvmgt.conf
+    regexp: '^kvmgt\s*$'
+    line: "kvmgt"
+    create: true
+    mode: "0644"
+  register: frigate_host_modules_load
+
+# --- IOMMU readiness ------------------------------------------------------------
+# VFIO mdev and PCI passthrough (the Coral) need an IOMMU domain. Modern PVE
+# kernels enable it from BIOS VT-d; when no IOMMU groups exist, request it on
+# the kernel command line through the Proxmox boot tool.
+- name: Check IOMMU groups
+  ansible.builtin.find:
+    paths: /sys/kernel/iommu_groups
+    file_type: any
+    recurse: false
+  register: frigate_host_iommu_before
+
+- name: Request kernel IOMMU support when none is active
+  when: frigate_host_iommu_before.matched | int == 0
+  block:
+    - name: Check for the Proxmox kernel command line file
+      ansible.builtin.stat:
+        path: /etc/kernel/cmdline
+      register: frigate_host_cmdline_stat
+
+    - name: Fail when IOMMU is off and the kernel command line is not managed
+      ansible.builtin.fail:
+        msg: >-
+          No IOMMU groups exist and /etc/kernel/cmdline is missing. Enable
+          Intel VT-d/IOMMU in firmware and add intel_iommu=on iommu=pt to the
+          boot command line before letting this role manage GVT-g.
+      when: not frigate_host_cmdline_stat.stat.exists
+
+    - name: Read the kernel command line
+      ansible.builtin.slurp:
+        src: /etc/kernel/cmdline
+      register: frigate_host_cmdline_raw
+      when: frigate_host_cmdline_stat.stat.exists
+
+    - name: Add intel_iommu flags to the kernel command line
+      ansible.builtin.copy:
+        dest: /etc/kernel/cmdline
+        mode: "0644"
+        content: >-
+          {{ (frigate_host_cmdline_raw.content | b64decode).strip() }}
+          intel_iommu=on iommu=pt
+      when:
+        - frigate_host_cmdline_stat.stat.exists
+        - >-
+          'intel_iommu=on' not in (frigate_host_cmdline_raw.content | b64decode)
+      register: frigate_host_cmdline_changed
+
+    - name: Refresh the Proxmox boot configuration
+      ansible.builtin.command:
+        cmd: proxmox-boot-tool refresh
+      when: frigate_host_cmdline_changed is changed
+      changed_when: true
+
+# --- Activate and verify ---------------------------------------------------------
+- name: Read current GVT-g state
+  ansible.builtin.command: cat /sys/module/i915/parameters/enable_gvt
+  register: frigate_host_enable_gvt_now
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Check whether kvmgt is loaded now
+  ansible.builtin.stat:
+    path: /sys/module/kvmgt
+  register: frigate_host_kvmgt_now
+
+- name: Check whether the requested mdev type exists now
+  ansible.builtin.stat:
+    path: >-
+      /sys/bus/pci/devices/{{ frigate_host_igpu }}/mdev_supported_types/{{
+      frigate_host_gvtg_mdev_type }}
+  register: frigate_host_mdev_now
+
+- name: Record whether GVT-g is already active
+  ansible.builtin.set_fact:
+    frigate_host_gvtg_active: >-
+      {{ frigate_host_enable_gvt_now.stdout == 'Y'
+         and frigate_host_kvmgt_now.stat.exists
+         and frigate_host_mdev_now.stat.exists
+         and frigate_host_iommu_before.matched | int > 0 }}
+
+- name: Reboot the host to activate GVT-g
+  ansible.builtin.reboot:
+    reboot_timeout: "{{ frigate_host_reboot_timeout }}"
+    post_reboot_delay: 15
+  when:
+    - not (frigate_host_gvtg_active | bool)
+    - frigate_host_reboot_on_change | bool
+
+- name: Fail when a reboot is needed but automatic reboot is disabled
+  ansible.builtin.fail:
+    msg: >-
+      GVT-g is configured but not active yet. Reboot the host (enable
+      frigate_host_reboot_on_change to let the role do it) and rerun.
+  when:
+    - not (frigate_host_gvtg_active | bool)
+    - not (frigate_host_reboot_on_change | bool)
+
+- name: Read GVT-g state after activation
+  ansible.builtin.command: cat /sys/module/i915/parameters/enable_gvt
+  register: frigate_host_enable_gvt_final
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Check kvmgt after activation
+  ansible.builtin.stat:
+    path: /sys/module/kvmgt
+  register: frigate_host_kvmgt_final
+
+- name: Check the mdev type after activation
+  ansible.builtin.stat:
+    path: >-
+      /sys/bus/pci/devices/{{ frigate_host_igpu }}/mdev_supported_types/{{
+      frigate_host_gvtg_mdev_type }}
+  register: frigate_host_mdev_final
+
+- name: Check the host render node after activation
+  ansible.builtin.stat:
+    path: /dev/dri/renderD128
+  register: frigate_host_render_final
+
+- name: Check IOMMU groups after activation
+  ansible.builtin.find:
+    paths: /sys/kernel/iommu_groups
+    file_type: any
+    recurse: false
+  register: frigate_host_iommu_after
+
+- name: Assert that the host is ready for the Frigate VM
+  ansible.builtin.assert:
+    that:
+      - frigate_host_enable_gvt_final.stdout == 'Y'
+      - frigate_host_kvmgt_final.stat.exists
+      - frigate_host_mdev_final.stat.exists
+      - frigate_host_render_final.stat.exists
+      - frigate_host_iommu_after.matched | int > 0
+    fail_msg: >-
+      Frigate host prerequisites are not active on {{ frigate_host_igpu }}:
+      enable_gvt={{ frigate_host_enable_gvt_final.stdout }},
+      kvmgt={{ frigate_host_kvmgt_final.stat.exists }},
+      mdev={{ frigate_host_mdev_final.stat.exists }},
+      renderD128={{ frigate_host_render_final.stat.exists }},
+      iommu_groups={{ frigate_host_iommu_after.matched }}.
+      Ensure Intel VT-d is enabled in firmware and check the PVE kernel log
+      for i915/GVT errors; if enable_gvt is still N, add i915.enable_gvt=1 to
+      the kernel command line.
+    success_msg: >-
+      Host is ready for the Frigate VM: {{ frigate_host_igpu }} exposes {{
+      frigate_host_gvtg_mdev_type }} and IOMMU groups are present.
