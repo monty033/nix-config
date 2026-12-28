@@ -5,10 +5,11 @@
 # digest, and TrueNAS holds no hand-edited state that can drift.
 #
 # One image carries ser2net plus two baked configs (zigbee 6638, zwave 6639).
-# The Z-Wave connection is enabled now that the stick lives on the NAS
-# (by-id path verified on the NAS: usb-0658_0200-if00 -> /dev/ttyACM0); Zigbee
-# stays disabled until its migration phase. The compose app runs two services
-# from the same image, each selecting its config with `command`.
+# Both connections are enabled now that the sticks live on the NAS; their
+# by-id paths were verified on the NAS: usb-0658_0200-if00 -> /dev/ttyACM0
+# (Z-Wave) and usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DE2441689-if00
+# -> /dev/ttyACM1 (Zigbee). The compose app runs two services from the same
+# image, each selecting its config with `command`.
 #
 # The accepter binds to one address, never 0.0.0.0: the bridge hands out raw
 # radio access (Z-Wave can drive locks), so `listenAddress` is the NAS LAN IP.
@@ -32,7 +33,8 @@ let
     name = "zigbee";
     listenAddress = "192.168.86.99";
     port = 6638;
-    placeholder = "PLACEHOLDER-CONBEE";
+    placeholder = "usb-dresden_elektronik_ingenieurtechnik_GmbH_ConBee_II_DE2441689-if00";
+    enable = "on";
   };
   zwaveYaml = mkConnectionYaml {
     name = "zwave";
