@@ -48,6 +48,44 @@
       inputs.home-manager.follows = "home-manager";
     };
 
+    # Pinned to NookBridge main at ce55fed. The change is #377, which
+    # implements the ruling that NookBridge imposes no note-size limit
+    # stricter than Notesnook's own, and the vendored Notesnook client has
+    # none.
+    #
+    # Reads: the stored-row gate and the decoder's shape guards are gone; a
+    # note the structured decoder cannot take goes to a streaming read-only
+    # fallback (linear, iterative, bounded by depth plus output), and read
+    # deadlines scale with the note's size.
+    #
+    # Writes: the MCP, stored-content, fragment and admission size caps are
+    # gone; content larger than one RPC frame uses the protocol-2
+    # request-body path, write and connection deadlines scale with the bytes
+    # carried, and a title is bounded only by the 64 KiB frame that carries
+    # it.
+    #
+    # What stays: 64 KiB single-frame framing; the operator surface stays
+    # single-frame at 64 KiB (its view still refuses stored rows over
+    # 262,144 bytes before the inline decode); `nook-mcp` paging; and the
+    # 256 MiB transport and body buffers (the MCP stdio buffer is 256 MiB
+    # and the MCP note cache is 256 MiB + 8 MiB).
+    #
+    # Known limits: large edits block nookd's main thread while they run
+    # (measured about 9 s at 8 MiB and about 40 s at 32 MiB); a 32 MiB edit
+    # peaks at about 3.3 GiB under MemoryMax=4G; a 128 MiB escape-dense note
+    # exceeds the 256 MiB body bound; and Notesnook's open-source sync server
+    # caps an item's cipher at 16,711,680 characters, about 12,533,744 bytes
+    # per stored row (P). Whether the hosted service uses that value is
+    # unverified, and NookBridge no longer guards writes against it, so a
+    # larger note may save locally but fail to sync.
+    #
+    # No option, unit, Hermes setting, service-config schema, read policy or
+    # socket change; on-disk state: none. `package.json` and
+    # `package-lock.json` are unchanged across the two pins, so
+    # `npmDepsHash` is unchanged and `packages/nookbridge.nix` needs no
+    # edit; the bin map is unchanged and no new bin or entry file appears.
+    #
+    # Earlier pin 782f54c:
     # Pinned to NookBridge main at 782f54c. The change felt is #376: it
     # completes the #372/#374 paging fix. Since #372, the metadata-only
     # per-page check answered `service_unavailable` in production because
@@ -797,7 +835,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=782f54cf8371d070dc189397c5a2952fa1f47bf5";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=ce55feda8c81d37d2435a6e091bda4e933f071e8";
       flake = false;
     };
 
