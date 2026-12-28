@@ -1,3 +1,0 @@
-name: ollama-memory-cap
-version: "1.0.0"
-description: "Caps Mnemosyne auto-prefetch context for requests routed to the local Ollama endpoint only."
