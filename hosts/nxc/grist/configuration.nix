@@ -40,7 +40,7 @@
     backend = "podman";
     containers = {
       grist = {
-        image = "gristlabs/grist:v1.7.11";
+        image = "gristlabs/grist:v1.7.23";
         autoStart = true;
         ports = [
           "8484:8484"
