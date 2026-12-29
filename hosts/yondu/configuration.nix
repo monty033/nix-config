@@ -420,7 +420,7 @@
       };
 
       minuspod = {
-        image = "docker.io/ttlequals0/minuspod:stable-cpu@sha256:bc86b03ba884f9d04b41029913e2d3cf7829191ed9f7edc94654ea4696d53678";
+        image = "docker.io/ttlequals0/minuspod:2.105.8-cpu@sha256:3b8e14d01227ee14dcb9f513b1416e604f54f0520887ce881f9c6bbef291ae2b";
         autoStart = true;
         user = "1000:1000";
         extraOptions = [
