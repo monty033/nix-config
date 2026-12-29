@@ -5,6 +5,25 @@ let
     system = pkgs.stdenv.hostPlatform.system;
     config.allowUnfree = true;
   };
+  # nix-hermes-agent v1.0.0's pm-packages.nix applies a patchelf 0.19.2 fix
+  # patch unconditionally (`patchelfFixed`). The refreshed nixpkgs-unstable
+  # ships patchelf 0.19.3, which already contains that fix (NixOS/patchelf#672),
+  # so re-applying the patch fails ("Reversed (or previously applied) patch
+  # detected"). Build the pm tools against the stock 0.19.3 by handing the
+  # package a pmPackages set built against a patchelf whose overrideAttrs is a
+  # no-op; drop this once nix-hermes-agent checks the patchelf version before
+  # patching.
+  hermesPmPackages =
+    let
+      patchelf = pkgs-unstable.patchelf // {
+        overrideAttrs = _: pkgs-unstable.patchelf;
+      };
+    in
+    pkgs-unstable.lib.filterAttrs (_: pkgs-unstable.lib.isDerivation) (
+      pkgs-unstable.callPackage "${inputs.nix-hermes-agent}/nix/pm-packages.nix" {
+        inherit patchelf;
+      }
+    );
   # The Claude Code CLI, from nixpkgs-unstable. Two consumers need it: the
   # DirectSDK plugin discovers the subscription model catalog through it
   # (2.1.293 or newer), and OpenCode's native Claude Agent provider runs it on
@@ -1397,7 +1416,10 @@ in
     # reads. Pin the release version so version-gated plugins (homeassistant
     # requires >=0.21.5) load. Keep this in sync with the nix-hermes-agent
     # pin in flake.nix.
-    package = pkgs.hermes-agent.override { version = "1.0.0"; };
+    package = pkgs.hermes-agent.override {
+      version = "1.0.0";
+      pmPackages = hermesPmPackages;
+    };
     addToSystemPackages = true;
     extraDependencyGroups = [ "messaging" "anthropic" "voice" ];
 
