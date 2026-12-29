@@ -48,6 +48,36 @@
       inputs.home-manager.follows = "home-manager";
     };
 
+    # Pinned to NookBridge main at e75e3c0. The range carries #381 and #383.
+    #
+    # #381: a successful create, append or update whose produced stored row
+    # exceeds 12,533,744 bytes still succeeds and additionally carries
+    # `syncWarning: "may_exceed_sync_limit"` (and the MCP tools add
+    # `syncWarningMessage`; `nookctl` prints the caveat). Nothing is refused,
+    # truncated or delayed for size, and results at or below the limit omit
+    # the field. The limit applies to the note as stored (HTML with block
+    # IDs), not its text, so for ordinary paragraphs it starts at about
+    # 8 MiB of Markdown. The figure comes from the open-source sync server
+    # and is unverified for the hosted service.
+    #
+    # #383: the vendored `@notesnook/core` 8.1.3 is patched so that a push
+    # the server does not accept fails the sync instead of being marked
+    # synced, leaving the rows unsynced and the pending markers kept for a
+    # later retry; batches already accepted stay synced. `npm run build`
+    # applies and verifies the patch before `tsc`, so
+    # `packages/nookbridge.nix` needs no edit, and the build fails closed if
+    # the patch is missing, does not apply or the installed core version
+    # changes. This is defensive: that answer is not known to be reachable
+    # in the open-source server, whose `Commit()` returns true or throws.
+    #
+    # No option, unit, Hermes setting, service-config schema, read policy or
+    # socket change; on-disk state: none. `package.json` changes only its
+    # `build` and `postinstall` scripts (the dependency list is unchanged),
+    # `package-lock.json` is unchanged, so `npmDepsHash` is unchanged and
+    # `packages/nookbridge.nix` needs no edit; the bin map is unchanged and
+    # no new bin or entry file appears.
+    #
+    # Earlier pin ce55fed:
     # Pinned to NookBridge main at ce55fed. The change is #377, which
     # implements the ruling that NookBridge imposes no note-size limit
     # stricter than Notesnook's own, and the vendored Notesnook client has
@@ -835,7 +865,7 @@
     # enabled live keep-both conflict resolve at the shipped entry point,
     # keeping that gate off by default.
     nookbridge = {
-      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=ce55feda8c81d37d2435a6e091bda4e933f071e8";
+      url = "git+https://git.montycasa.net/patrick/NookBridge?rev=e75e3c017bff51f871a06caff3439d9a0589ddc3";
       flake = false;
     };
 
