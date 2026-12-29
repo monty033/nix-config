@@ -160,7 +160,7 @@ in
     backend = "podman";
 
     containers.logseq-sync = {
-      image = "ghcr.io/yshalsager/logseq-selfhost-sync:20261115-69da7e2@sha256:edd664f49cf82801d6063f9ac1171feb2e2baae071448726603fa28c5e2c118e";
+      image = "ghcr.io/yshalsager/logseq-selfhost-sync:20261226-329f10f@sha256:47fd29ccea6c10668fc1a6608a6feef76be2961fa413dfc9ce5b25c8c4479ca0";
 
       volumes = [
         "/var/lib/logseq-sync/data:/app/data"

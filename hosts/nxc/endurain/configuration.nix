@@ -71,7 +71,7 @@
     backend = "podman";
     containers = {
       endurain-db = {
-        image = "docker.io/postgres:17.5";
+        image = "docker.io/postgres:17.12";
         autoStart = true;
         environmentFiles = [
           config.sops.secrets."endurain-env".path
@@ -101,7 +101,7 @@
       };
 
       endurain = {
-        image = "ghcr.io/endurain-project/endurain:v0.17.7";
+        image = "ghcr.io/endurain-project/endurain:v0.22.4";
         autoStart = true;
         dependsOn = [ "endurain-db" ];
         ports = [
