@@ -110,6 +110,12 @@
         environmentFiles = [
           config.sops.secrets."endurain-env".path
         ];
+        environment = {
+          # v0.21.0+ refuses to start with BEHIND_PROXY=true and no usable
+          # TRUSTED_PROXIES entry. Requests arrive through the published port,
+          # so the app sees the endurain-net bridge gateway (10.89.1.1).
+          TRUSTED_PROXIES = "10.89.1.0/24";
+        };
         volumes = [
           "/var/lib/endurain/backend/data:/app/backend/data"
           "/var/lib/endurain/backend/logs:/app/backend/logs"
