@@ -29,10 +29,11 @@
     backend = "podman";
     containers = {
       omada-controller = {
-        image = "mbentley/omada-controller:6.3.0.112";
+        image = "mbentley/omada-controller:6.4.0.53";
         ports = [
           "8088:8088"   # HTTP portal
           "8043:8043"   # HTTPS portal
+          "8044:8044"   # HTTPS upgrade port (device firmware upgrades in 6.4+)
           "8843:8843"   # HTTPS portal for guest network
           "29810:29810/udp" # EAP discovery
           "29811:29811" # Manager v1
@@ -47,6 +48,9 @@
         environment = {
           TZ = "America/New_York"; # Adjust to your timezone
         };
+        extraOptions = [
+          "--stop-timeout=60"
+        ];
       };
     };
   };
@@ -57,7 +61,7 @@
     "d /var/lib/omada/logs 0755 root root -"
   ];
 
-  networking.firewall.allowedTCPPorts = [ 8088 8043 8843 29811 29812 29813 29814 ];
+  networking.firewall.allowedTCPPorts = [ 8088 8043 8044 8843 29811 29812 29813 29814 ];
   networking.firewall.allowedUDPPorts = [ 29810 ];
 
   system.stateVersion = "25.11";
