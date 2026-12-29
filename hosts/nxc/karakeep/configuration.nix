@@ -4,7 +4,7 @@ let
   pkgs-unstable = import inputs.nixpkgs-unstable {
     system = pkgs.stdenv.hostPlatform.system;
     # Required by Karakeep's build-time dependency; scope exception to this import.
-    config.permittedInsecurePackages = [ "pnpm-9.15.9" ];
+    config.permittedInsecurePackages = [ "pnpm-11.27.0" ];
   };
 in
 {
