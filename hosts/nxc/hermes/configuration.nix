@@ -167,6 +167,20 @@ let
     from what you inferred, and say plainly when a link in the chain is missing
     instead of filling it in.
   '';
+  # One prompt for every implementation worker — the main `worker`, the free
+  # `worker-free` for small units, and `worker-fallback` — so a retry answers
+  # the same unit with the same instructions.
+  workerPrompt = ''
+    You implement the one change you were given, and nothing else.
+
+    Read the files you were pointed at before editing. Keep the change
+    minimal: no refactors, no renames, no drive-by fixes. Run the test the
+    delegator named. If it fails, fix it or report the failure; do not
+    change the test to make it pass.
+
+    Report: files changed, the exact commands you ran, their output, and
+    anything you could not do. Do not claim a result you did not see.
+  '';
   # The server's config: the two plugins, and the team that runs on top of them.
   # Built-in agents (build, plan, compaction, explore, general) are untouched, so
   # existing dispatch keeps working. `default_agent` is what a client gets when it
@@ -222,7 +236,7 @@ let
   # still send text out through the scout pair or worker it delegates to, that is
   # a claim about its own tools, not containment; and `execute` denied, so Code
   # Mode's automation tools cannot run a command for it. What is
-  # left is a planner: the cheap way to get work done is to send it to worker, so
+  # left is a planner: the cheap way to get work done is to send it to a worker, so
   # delegation stops being a request the model can decline and becomes the only
   # route with hands. It is still a deterrent, not a wall: passing
   # `--output=<file>` to an allowed `git diff` writes a file, a repository that
@@ -230,8 +244,9 @@ let
   # default, and `git diff` runs them with `--textconv` or `diff.textconv=true`.
   # So the claim is not that the orchestrator cannot touch a file; it is that it
   # cannot do so without deliberately working around the allowlist, which is the
-  # failure this is here to stop. Worker keeps full shell: it is the one that
-  # builds and tests. The scout pair has no shell either; it works through read,
+  # failure this is here to stop. Workers keep full shell apart from the
+  # free-model denials declared on `worker-free`: they are the ones that build
+  # and test. The scout pair has no shell either; it works through read,
   # glob, grep and skill, plus one scoped fetch route to SearXNG's search
   # endpoint (the research pair has no fetch route at all), and that fetch
   # forwards the query to upstream engines, so a
@@ -239,12 +254,12 @@ let
   #
   # Known hole, not fixed here: the service passes OPENCODE_SERVER_PASSWORD into
   # the environment and writes it to `/run/secrets/opencode-server-env`, so the
-  # worker (which keeps shell) holds it, the orchestrator can still `read` that
+  # workers (which keep shell) hold it, the orchestrator can still `read` that
   # file with its shell gone, and so can all four discovery agents: their map
   # leaves `read` unrestricted, the file is 0400 owned by the service user, and
   # the same tool reaches `/run/secrets/agent-env`. None of those four can spend
   # it — no shell, no execute, and the scout's fetch is scoped to one prefix —
-  # but a value read can still leave in a search query, and the worker is the
+  # but a value read can still leave in a search query, and a worker is the
   # spender: it calls this
   # server's own API and opens a `build` session, which has the edit tools — and
   # the orchestrator can ask the worker to do that. With Code Mode, shell,
@@ -313,17 +328,21 @@ let
           and is the cheapest and fastest; `research-primary` answers how
           something works across files and costs more thought, so use it for
           behaviour and dependencies, not for finding a path. Send implementation
-          to worker. One unit at a time, with the exact files, commands and
+          to a worker: `worker-free` for a small bounded change — one or two
+          files, a few lines, no design decision — and `worker` for anything
+          larger. One unit at a time, with the exact files, commands and
           acceptance test it needs, because a subagent sees nothing of this
           conversation.
 
           If `scout-primary` or `research-primary` errors or comes back empty,
           call the matching `scout-fallback` or `research-fallback` once with the
-          same question. If that call also fails, stop and report both failures;
-          never call a fallback twice, and never invent the result. An answer
-          that says the thing is not there is an answer, not a failure — do not
-          retry it. A call that never returns is not covered by this rule; it
-          holds the session, and there is no timeout configured here.
+          same question. For implementation, call each link at most once,
+          starting at the link the task size picked and moving down the chain:
+          `worker-free` -> `worker` -> `worker-fallback`. If the last link fails
+          too, stop and report every failure; never call any agent twice. An
+          answer that says the thing is not there is an answer, not a failure —
+          do not retry it. A call that never returns is not covered by this
+          rule; it holds the session, and there is no timeout configured here.
 
           When a worker reports, treat the report as a claim. Read the change
           yourself with `git diff HEAD` and `git status --short` (an unqualified
@@ -339,8 +358,8 @@ let
           and what still needs their decision.
         '';
         # The subagent tool stays, but its menu is the two discovery agents, their
-        # two fallbacks and worker; a call naming anything else is refused. The
-        # worker has no such tool.
+        # two fallbacks, the two workers and the worker fallback; a call naming
+        # anything else is refused. No worker has such a tool.
         # `task` is the name 2.4.4 still accepts for this key; the enforced rule
         # and the refusal both say `subagent`. If a future version drops the
         # `task` alias the restriction would stop applying without an error, so
@@ -380,39 +399,61 @@ let
             research-primary = "allow";
             research-fallback = "allow";
             worker = "allow";
+            worker-free = "allow";
+            worker-fallback = "allow";
           };
         };
       };
       worker = {
-        description = "Implements one bounded change and reports the commands it ran";
+        description = "Implements one bounded change of any size and reports the commands it ran";
         mode = "subagent";
-        # DeepSeek V4.1 Flash on the OpenCode Console provider. The conversation
-        # default runs the same model id on the opencode-go reseller route. This
-        # is the non-free Console id (`opencode/deepseek-v4.1-flash`, billed per
-        # request; the `-free` sibling is a different catalogue entry), not the
-        # reseller spelling: the worker's provider prefix is `opencode`, and the
-        # id has to match that catalog. This replaces the free-route run of
-        # 2026-12-09..2026-12-23: Muse Ember 1.1 from 2026-12-09 (accepted
-        # 2026-12-08), then SubQ Savant 1.4 Free from 2026-12-16. Data handling
-        # on the Console and Go routes was not checked in this change.
-        #
-        # oc-tier's free-model deny-list does not reach this worker —
-        # `packages/opencode-api.sh` applies it client-side at session create, and
-        # a subagent spawned by the orchestrator's `task` tool never passes
-        # through that path — so the worker keeps the permissions below.
-        model = "opencode/deepseek-v4.1-flash";
-        prompt = ''
-          You implement the one change you were given, and nothing else.
-
-          Read the files you were pointed at before editing. Keep the change
-          minimal: no refactors, no renames, no drive-by fixes. Run the test the
-          delegator named. If it fails, fix it or report the failure; do not
-          change the test to make it pass.
-
-          Report: files changed, the exact commands you ran, their output, and
-          anything you could not do. Do not claim a result you did not see.
-        '';
+        # DeepSeek V4.1 Flash on the MiniMax coding plan (`minimax-coding-plan`),
+        # the plan's own endpoint; its quota is the plan's single 5-hour window.
+        # No variant: that provider's catalog lists none.
+        model = "minimax-coding-plan/DeepSeek-Flash";
+        prompt = workerPrompt;
         # A worker implements; it does not hand work on to another agent.
+        permission.task = "deny";
+      };
+      worker-free = {
+        description = "Use for small tasks: one or two files, a few lines, no design decision";
+        mode = "subagent";
+        # `opencode/deepseek-v4.1-flash-free`: the zero-cost OpenCode catalogue
+        # entry for the same model. It is the small-task worker; `worker` takes
+        # everything else.
+        #
+        # The free-model shell deny-list that packages/opencode-api.sh attaches
+        # at session create never reaches a subagent spawned by the
+        # orchestrator's `task` tool, so the same denials are declared here:
+        # ssh, sudo, rebuilds, nookctl and the secret and socket paths.
+        model = "opencode/deepseek-v4.1-flash-free";
+        prompt = workerPrompt;
+        permission = {
+          task = "deny";
+          shell = {
+            "*" = "allow";
+            "ssh*" = "deny";
+            "*ssh *" = "deny";
+            "scp*" = "deny";
+            "sudo*" = "deny";
+            "nixos-rebuild*" = "deny";
+            "*nixos-rebuild*" = "deny";
+            "nookctl*" = "deny";
+            "*nookctl*" = "deny";
+            "*/run/secrets*" = "deny";
+            "*.ssh/*" = "deny";
+            "*nookbridge.sock*" = "deny";
+            "*operator.sock*" = "deny";
+          };
+        };
+      };
+      worker-fallback = {
+        description = "Use only when worker-free or worker errored or returned nothing: the same unit again";
+        mode = "subagent";
+        # DeepSeek V4.1 Flash on the OpenCode Go subscription route: the last
+        # stop in the worker chain, when the free and MiniMax plan routes fail.
+        model = "opencode-go/deepseek-v4.1-flash";
+        prompt = workerPrompt;
         permission.task = "deny";
       };
       # Two discovery roles, four agents. Scout answers "where": a file, a symbol,
