@@ -118,7 +118,6 @@ in
     antigravity-cli
     pkgs-unstable.claude-code
     pkgs-unstable.nodejs_22
-    pkgs-unstable.codex
     opencode-v2
     opencode-goal-plugin
     opencode-usage-lens
