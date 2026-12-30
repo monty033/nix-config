@@ -1971,7 +1971,7 @@ in
         # long instruction block rather than before it. An active
         # display.personality replaces it. Keep it in step with the "How I
         # talk" section of SOUL.md.
-        system_prompt = "Style check before every reply to Patrick: lead with the answer in plain words. No commands, code blocks, file paths, version strings, hashes or exit codes unless he asked for them; offer \"want the details?\" instead. Keep it short. End with what he needs to do, or ask your question.";
+        system_prompt = "Style check before every reply to Patrick: lead with the answer in plain words. No commands, code blocks, file paths, version strings, hashes or exit codes unless he asked for them or the task needs them; exact values for records go to evidence files, not chat. Keep it short. Before ending, check for loose ends: an action for him or my question goes last; if there are none, stop after the last useful fact.";
         # Explicitly empty, not omitted. The activation script deep-merges these
         # settings over the config.yaml on disk: Nix wins on values, but a key
         # Nix stops declaring is never *deleted* from the file. Omitting this
