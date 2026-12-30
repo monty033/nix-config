@@ -2997,6 +2997,7 @@ if __name__ == "__main__":
       ReadOnlyPaths = [ "-/var/lib/hermes/workspace" ];
       RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
     };
+    unitConfig.RequiresMountsFor = [ "/var/lib/hermes/backups/restic-repo" ];
   };
 
   systemd.timers.hermes-backup = {
@@ -3928,6 +3929,18 @@ if __name__ == "__main__":
   systemd.services.tmux-share-server.restartTriggers = [
     config.environment.etc."tmux-share/tmux.conf".source
   ];
+
+  # Restic repository on the TrueNAS backups dataset.
+  boot.supportedFilesystems = [ "nfs" ];
+  fileSystems."/var/lib/hermes/backups/restic-repo" = {
+    device = "192.168.86.99:/mnt/HDD-Mirror-01/backups/hermes-restic";
+    fsType = "nfs";
+    options = [
+      "x-systemd.after=network-online.target"
+      "x-systemd.requires=network-online.target"
+      "x-systemd.mount-timeout=30"
+    ];
+  };
 
   # Bound on-host growth: weekly Nix GC, capped journal, no stored core dumps.
   nix.gc = {
