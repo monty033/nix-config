@@ -1586,11 +1586,11 @@ in
       # route, not a free promotion: the `-free` default ran from 2026-12-09
       # (#676) to this change on 2026-12-23, with SubQ Savant 1.4 Free taking
       # over on 2026-12-16 (#688). On the separate `deepseek` provider,
-      # `deepseek-flash` is the `dsflash` alias and the first conversation
-      # fallback entry. `flash` is the same pair as the default, kept for muscle
-      # memory. No per-model compaction override is declared (see compression
-      # below), so the global 300k cap applies — deliberately short of this
-      # model's 1M window.
+      # `deepseek-flash` is the `dsflash` alias only: the paid platform API is
+      # not in the conversation fallback chain. `flash` is the same pair as the
+      # default, kept for muscle memory. No per-model compaction override is
+      # declared (see compression below), so the global 300k cap applies —
+      # deliberately short of this model's 1M window.
       model = {
         default = "deepseek-v4.1-flash";
         provider = "opencode-go";
@@ -1685,20 +1685,18 @@ in
       };
 
       # Fallbacks are availability routes, not quality routing. Each entry is a
-      # separate transport, so one failing leaves the others open. The first
-      # entry is the same DeepSeek V4.1 Flash weights on the other transport —
-      # the platform API — so a reseller outage degrades to the direct route
-      # rather than leaving the family. Then Haiku on the subscription provider,
-      # then MiniMax M3.1, which also carries the auxiliary lanes. On the
-      # platform API the ID is `deepseek-flash`, not the reseller spelling the
-      # default uses. Last is the keyless local Ollama model: slower and weaker
-      # than the cloud routes, so only reached when every cloud provider is
-      # unavailable, but independent of cloud auth and quotas. It uses the 96K
-      # model window declared in `providers.ollama`.
+      # separate transport, so one failing leaves the others open. First is
+      # DeepSeek V4.1 Flash on the MiniMax plan's endpoint (`minimax` provider,
+      # id `DeepSeek-Flash`), which draws on that plan's single 5-hour quota
+      # window. Then Haiku on the subscription provider, then the keyless local
+      # Ollama model: slower and weaker than the cloud routes, so only reached
+      # when every cloud provider is unavailable, but independent of cloud auth
+      # and quotas. It uses the 96K model window declared in `providers.ollama`.
+      # The paid DeepSeek platform API is deliberately not in this chain; the
+      # manual `dsflash` alias still names it.
       fallback_providers = [
-        { provider = "deepseek"; model = "deepseek-flash"; }
+        { provider = "minimax"; model = "DeepSeek-Flash"; }
         { provider = "claude-subscription-directsdk-experimental"; model = "claude-haiku-5-5"; }
-        { provider = "minimax"; model = "MiniMax-M3.1-Flash"; }
         { provider = "ollama"; model = "gemma4:e4b"; }
       ];
 
