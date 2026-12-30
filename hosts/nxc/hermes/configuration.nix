@@ -187,15 +187,15 @@ let
   #  - per-agent effort: `variant` is a free string, but it is validated against
   #    the model's catalog: an unknown name fails the request outright
   #    (`Variant unavailable for <provider>/<model>: <name>`) rather than
-  #    defaulting. That the knob is real was measured on M3.1-Flash — 272
-  #    reasoning tokens at `low` against 1260 at `high` on one fixed prompt — but
-  #    no M3.1-Flash agent below is configured at `high`, and Haiku 5.5's
-  #    `medium` and `high` were accepted, not measured. So `low` is the one
-  #    configured value with a measured cost; the one `high` the roster sets is
-  #    Haiku's, and its cost is unknown. The four discovery agents
-  #    state theirs; the orchestrator and worker run at their model's default, and
-  #    an agent's variant applies only while that agent's configured model is the
-  #    one in use.
+  #    defaulting. That the knob is real was measured on an M3.1-Flash route
+  #    whose catalog offers variants — 272 reasoning tokens at `low` against
+  #    1260 at `high` on one fixed prompt — but the MiniMax plan provider used
+  #    by the discovery primaries below lists no variants, so those agents
+  #    carry none. The two Haiku fallbacks
+  #    state theirs (`medium`, `high`; accepted, not measured); the
+  #    orchestrator and worker run at their model's default, and an agent's
+  #    variant applies only while that agent's configured model is the one in
+  #    use.
   #  - there is no fallback mechanism in this schema. The primary agent picks a
   #    subagent by `description`, so a `-fallback` agent only runs if the primary
   #    decides to call it: the trigger lives in the description and in the
@@ -418,20 +418,18 @@ let
       # Two discovery roles, four agents. Scout answers "where": a file, a symbol,
       # a config key, a documentation snippet — one or two hops and stop. Research
       # answers "how": a behaviour traced across files and synthesised, with its
-      # sources. Effort is the point of the split, and it is stated per agent
-      # because the variant lives on the agent's model, not on the session.
-      # M3.1-Flash is the first stop — cheap at low for finding, worth real thought
-      # at medium for tracing. Haiku on the Claude subscription is the fallback at
-      # one notch up, since a fallback only fires after the cheap route already
-      # failed; both agents in a pair share one prompt, so a fallback answers the
-      # same question rather than a different one. `description` is the routing
-      # surface, which is why the last two say when to call them: nothing in this
-      # schema makes a fallback automatic.
+      # sources. Both primaries run M3.1-Flash on the MiniMax coding plan
+      # (`minimax-coding-plan`), whose catalog lists no variants, so they set
+      # none. Haiku on the Claude subscription is the fallback, since a fallback
+      # only fires after the primary route already failed; both agents in a pair
+      # share one prompt, so a fallback answers the same question rather than a
+      # different one. `description` is the routing surface, which is why the
+      # last two say when to call them: nothing in this schema makes a fallback
+      # automatic.
       scout-primary = {
         description = "Where something lives: files, symbols, config keys, documentation snippets; paths and line numbers";
         mode = "subagent";
-        model = "opencode-go/minimax-m3.1-flash";
-        variant = "low";
+        model = "minimax-coding-plan/MiniMax-M3.1-Flash";
         prompt = scoutPrompt;
         permission = scoutPermission;
       };
@@ -446,8 +444,7 @@ let
       research-primary = {
         description = "How something works: traces a behaviour across files, returns a synthesis with its sources";
         mode = "subagent";
-        model = "opencode-go/minimax-m3.1-flash";
-        variant = "medium";
+        model = "minimax-coding-plan/MiniMax-M3.1-Flash";
         prompt = researchPrompt;
         permission = researchPermission;
       };
