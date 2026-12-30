@@ -1564,6 +1564,17 @@ in
             };
           };
         };
+
+        # The built-in provider row's model list is a fixed table in the Hermes
+        # build; the MiniMax provider profile defines no catalog fetcher, so the
+        # picker never reads MiniMax's live `/v1/models`. A
+        # `providers.<built-in>.models` list is prepended to that row by the
+        # picker builder (`hermes_cli/model_switch_providers.py`), which is how
+        # a model outside the fixed table reaches the picker. The API id is
+        # `DeepSeek-Flash`.
+        minimax = {
+          models = [ "DeepSeek-Flash" ];
+        };
       };
 
       # Default conversation model is DeepSeek V4.1 Flash served through OpenCode
@@ -1734,9 +1745,8 @@ in
         presets.lite.enabled = false;
       };
 
-      # Auxiliary task assignments. minimax carries the background work at
-      # M3.1 on every lane but one: title_generation runs on M2.7, which is
-      # sufficient for a short label. Every lane also falls back to a different
+      # Auxiliary task assignments. minimax carries every background lane at
+      # M3.1, titles included. Every lane also falls back to a different
       # provider. Fallbacks are drawn from three models across two routes: MiMo
       # 2.6 Flash where images are involved, DeepSeek V4.1 Flash over the
       # reseller for the remaining lanes, and Claude Haiku on the two lanes that
@@ -1804,12 +1814,12 @@ in
           ];
         };
 
-        # Titles are the one lane where a smaller model is the right call:
-        # the output is a short label, nothing downstream depends on its
-        # judgement, and M2.7 is already credentialed on this same provider.
+        # Titles run on the same M3.1 as the other background lanes: the
+        # output is a short label and nothing downstream depends on its
+        # judgement.
         title_generation = {
           provider = "minimax";
-          model = "MiniMax-M2.7";
+          model = "MiniMax-M3.1-Flash";
           reasoning_effort = "low";
           fallback_chain = [
             { provider = "opencode-go"; model = "deepseek-v4.1-flash"; }
