@@ -921,6 +921,7 @@
       opencode-v2 = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/opencode-v2.nix { };
       opencode-goal-plugin = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/opencode-goal-plugin.nix { };
       opencode-usage-lens = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/opencode-usage-lens.nix { };
+      opencode-failover-plugin = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/opencode-failover-plugin.nix { };
       opencode-api = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/opencode-api.nix { };
       provider-usage-graph = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/provider-usage-graph.nix { };
       logseq-db = nixpkgs.legacyPackages.x86_64-linux.callPackage ./packages/logseq-db.nix { };

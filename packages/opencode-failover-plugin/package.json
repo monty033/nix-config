@@ -1,0 +1,11 @@
+{
+  "name": "opencode-failover-plugin",
+  "version": "0.1.0",
+  "description": "OpenCode model failover: switch a session to the next model in its agent's chain on retryable errors",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "license": "MIT"
+}
