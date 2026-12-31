@@ -3667,6 +3667,21 @@ in
     ];
   };
 
+  # Staging space for large files that should not live on the rootfs. The
+  # dataset has its own Hermes-only NFS export and replication to bucky.
+  # Deliberately no tmpfiles rule for the mountpoint: systemd creates it
+  # root-owned, so writes fail instead of filling the rootfs when unmounted.
+  fileSystems."/var/lib/hermes/staging" = {
+    device = "192.168.86.99:/mnt/HDD-Mirror-01/hermes-staging";
+    fsType = "nfs";
+    options = [
+      "nofail"
+      "x-systemd.after=network-online.target"
+      "x-systemd.requires=network-online.target"
+      "x-systemd.mount-timeout=30"
+    ];
+  };
+
   # Bound on-host growth: weekly Nix GC, capped journal, no stored core dumps.
   nix.gc = {
     automatic = true;
