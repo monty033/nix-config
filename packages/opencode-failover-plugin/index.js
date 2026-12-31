@@ -72,6 +72,10 @@ const retryable = (error) => {
 const lastSwitch = new Map();
 
 export default {
+  // The host validates a plugin's default export as { id, effect | setup }:
+  // without `id` the module is refused with "Plugin must export a default
+  // definition with an id and an effect or setup function".
+  id: "failover",
   async setup(ctx) {
     if (typeof ctx?.session?.hook !== "function" || typeof ctx?.session?.switchModel !== "function") {
       console.log("[failover] session hook API unavailable; failover inactive");
