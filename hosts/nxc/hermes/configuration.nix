@@ -2246,6 +2246,13 @@ in
               provider = "claude-subscription-directsdk-experimental";
               model = "claude-haiku-5-5";
             };
+            # Second voice route on the local Gemma model, so Home Assistant
+            # can offer it as its own Assist pipeline option beside the
+            # cloud-backed bernie-voice route.
+            model_routes.bernie-local = {
+              provider = "ollama";
+              model = "gemma4:e4b";
+            };
           };
         };
 
