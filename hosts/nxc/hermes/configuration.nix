@@ -3682,11 +3682,11 @@ in
     ];
   };
 
-  # Bound on-host growth: weekly Nix GC, capped journal, no stored core dumps.
+  # Bound on-host growth: daily Nix GC, 7-day generation window, capped journal, no stored core dumps.
   nix.gc = {
     automatic = true;
-    dates = "weekly";
-    options = "--delete-older-than 14d";
+    dates = "daily";
+    options = "--delete-older-than 7d";
   };
   services.journald.extraConfig = "SystemMaxUse=300M";
   systemd.coredump.settings.Coredump.Storage = "none";
