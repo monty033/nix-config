@@ -1,0 +1,70 @@
+- name: set CPU power expectations
+  ansible.builtin.set_fact:
+    cpu_power_gov: "{{ cpu_power_governor | default('powersave') }}"
+    cpu_power_epp_eff: "{{ 'skip' if (cpu_power_governor | default('powersave')) == 'performance' else (cpu_power_epp | default('balance_performance')) }}"
+
+- name: install CPU governor boot unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/cpu-power.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Set CPU frequency governor and energy performance preference at boot
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/sh -c 'rc=0; for d in /sys/devices/system/cpu/cpu[0-9]*/cpufreq; do echo {{ cpu_power_gov }} > $$d/scaling_governor || rc=1;{% if cpu_power_epp_eff != "skip" %} echo {{ cpu_power_epp_eff }} > $$d/energy_performance_preference || rc=1;{% endif %} done; exit $$rc'
+
+      [Install]
+      WantedBy=multi-user.target
+  become: true
+  register: cpu_power_unit
+
+- name: enable and apply CPU governor boot unit
+  ansible.builtin.systemd:
+    name: cpu-power.service
+    enabled: true
+    state: "{{ 'restarted' if cpu_power_unit.changed else 'started' }}"
+    daemon_reload: true
+  become: true
+
+- name: check CPU governor and EPP state
+  ansible.builtin.shell: |
+    for d in /sys/devices/system/cpu/cpu[0-9]*/cpufreq; do
+      [ "$(cat "$d/scaling_governor")" = "{{ cpu_power_gov }}" ] || exit 1
+      [ "{{ cpu_power_epp_eff }}" = "skip" ] || [ "$(cat "$d/energy_performance_preference")" = "{{ cpu_power_epp_eff }}" ] || exit 1
+    done
+  become: true
+  changed_when: false
+  failed_when: false
+  register: cpu_power_drift
+
+- name: re-apply CPU governor boot unit on drift
+  ansible.builtin.systemd:
+    name: cpu-power.service
+    state: restarted
+  become: true
+  when: cpu_power_drift.rc != 0
+
+- name: stat root crontab
+  ansible.builtin.stat:
+    path: /var/spool/cron/crontabs/root
+  become: true
+  register: cpu_root_crontab
+
+- name: remove legacy CPU governor reboot cron line
+  ansible.builtin.replace:
+    path: /var/spool/cron/crontabs/root
+    regexp: '^@reboot \(sleep 60 && echo "powersave" \| tee /sys/devices/system/cpu/cpu\*/cpufreq/scaling_governor\).*\n?'
+    replace: ''
+  become: true
+  when: cpu_root_crontab.stat.exists
+  register: cpu_legacy_cron
+
+- name: restart cron after removing legacy CPU governor reboot line
+  ansible.builtin.systemd:
+    name: cron
+    state: restarted
+  become: true
+  when: cpu_legacy_cron.changed
