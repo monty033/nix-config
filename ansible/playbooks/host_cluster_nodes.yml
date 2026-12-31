@@ -75,3 +75,13 @@
       ansible.builtin.include_role:
         name: frigate_host
       when: frigate_host | default(false) | bool
+
+
+- name: CONFIGURE CPU POWER SETTINGS
+  hosts: cluster_nodes
+  become: yes
+  tags: cpu-power
+  tasks:
+    - name: CONFIGURE CPU POWER SETTINGS
+      ansible.builtin.import_tasks: tasks/configure_cpu_power.yml
+      tags: cpu-power
