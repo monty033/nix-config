@@ -37,6 +37,14 @@
     type = lib.types.str;
     description = "MQTT client id for this Frigate instance.";
   };
+  # Firewall openings are scoped to this interface rather than opened globally,
+  # so a second interface on the host (the camera-VLAN leg on the frigate VM)
+  # accepts no connections. Defaults to the retired LXC's eth0.
+  options.extra-services.frigate.networkInterface = lib.mkOption {
+    type = lib.types.str;
+    default = "eth0";
+    description = "Interface the Frigate firewall openings apply to.";
+  };
 
   config = {
 
@@ -348,16 +356,18 @@
 
     # Frigate container exposes port 5000 directly via --network=host
 
-    # Open firewall ports for Frigate
-    networking.firewall.allowedTCPPorts = [
-      5000   # Web UI
-      8554   # RTSP feeds
-      8555   # WebRTC TCP
-      1984   # Go2RTC API
-      8971   # Additional Go2RTC port
-    ];
-    networking.firewall.allowedUDPPorts = [
-      8555   # WebRTC UDP
-    ];
+    # Open firewall ports for Frigate, on the LAN-facing interface only.
+    networking.firewall.interfaces.${config.extra-services.frigate.networkInterface} = {
+      allowedTCPPorts = [
+        5000   # Web UI
+        8554   # RTSP feeds
+        8555   # WebRTC TCP
+        1984   # Go2RTC API
+        8971   # Additional Go2RTC port
+      ];
+      allowedUDPPorts = [
+        8555   # WebRTC UDP
+      ];
+    };
   };
 }
