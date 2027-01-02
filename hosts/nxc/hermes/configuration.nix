@@ -769,17 +769,17 @@ let
   # End-to-end encrypted push to Kyllene through ntfy. The phone supplies the
   # server URL and topic when it registers over the dashboard connection, so no
   # endpoint is configured here. App and plugin share a wire format, so the pin
-  # follows the protocol rather than the calendar: the two commits this bump
-  # adds are additive (a cron run names the session it ran in, a call carries
-  # the caller profile) and the protocol's own `version` stays 1, which is what
-  # Kyllene reads. Declared rather than installed from the app: on this managed
+  # follows the protocol rather than the calendar: this revision
+  # 570fc0bffd1dcc3edd228da728277eeaf63adf6f is 2 commits after the previous pin
+  # 20d2ff9eb327798e6c0176b0c9db127f844294d1. Declared rather than installed
+  # from the app: on this managed
   # install an app-driven install writes an unmanaged copy and its enable leg
   # persists nothing.
   heraldPushHermesPlugin = pkgs.fetchFromGitHub {
     owner = "Giton22";
     repo = "hermes-herald-push";
-    rev = "20d2ff9eb327798e6c0176b0c9db127f844294d1";
-    hash = "sha256-YmnGeoQ13uOawfsnT1VfIyuIdDx+cpV8FhXRmSh4d9I=";
+    rev = "570fc0bffd1dcc3edd228da728277eeaf63adf6f";
+    hash = "sha256-H/85JzEBr1Qxhso2zjuzLiTq5uEydIuA7HOJP3fAxrI=";
     name = "hermes-herald-push";
   };
   mnemosyneHermesPlugin = pkgs.runCommand "mnemosyne-hermes-plugin" { } ''
@@ -1151,6 +1151,7 @@ in
     ++ [
       (builtins.toJSON config.services.hermes-agent.settings.memory)
       (builtins.toJSON config.services.hermes-agent.settings.tts)
+      (builtins.toJSON config.services.hermes-agent.settings.voice)
       # Toolset enablement lives in three places: agent.disabled_toolsets, the
       # top-level toolsets list, and the per-platform platform_toolsets table.
       # All three are triggered. The gateway resolves the toolset list from the
@@ -1232,7 +1233,10 @@ in
     # The analytics panels come from settings.dashboard, which the dashboard
     # process reads at startup: without this trigger the merge rewrites
     # config.yaml while the running process keeps the panels it booted with.
-    ++ [ (builtins.toJSON config.services.hermes-agent.settings.dashboard) ];
+    ++ [
+      (builtins.toJSON config.services.hermes-agent.settings.dashboard)
+      (builtins.toJSON config.services.hermes-agent.settings.voice)
+    ];
   extra-services.obsidian-headless = {
     enable = true;
     # Run the sync daemon as the same Unix user that writes vault files
@@ -1456,7 +1460,7 @@ in
     # requires >=0.21.5) load. Keep this in sync with the nix-hermes-agent
     # pin in flake.nix.
     package = pkgs.hermes-agent.override {
-      version = "1.0.0";
+      version = "1.1.3";
       pmPackages = hermesPmPackages;
     };
     addToSystemPackages = true;
@@ -1993,10 +1997,11 @@ in
 
       # The schema marker is Nix-owned, so activation cannot rewind the file to
       # an older version and re-trigger migrations on every rebuild. The
-      # disposable migration lab ran the 1.0.0 chain (52 -> 57) against a copy
-      # of the live config: zero new keys, and the only semantic change was this
-      # stamp.
-      _config_version = 57;
+      # disposable migration lab ran the 1.1.3 chain (57 -> 69) against a copy
+      # of the live config: _config_version and voice.voice_chat_mode=chained
+      # are adopted here, while the chain's removal of stt.local.model=base is
+      # not adopted because this host keeps Whisper base explicitly.
+      _config_version = 69;
 
       # Persist delivery obligations before platform sends; this is a durable
       # reliability boundary, not a one-off runtime default.
@@ -2154,6 +2159,12 @@ in
           model = "base";
         };
       };
+
+      # Keep the chained voice path. New Hermes 1.1.3 configs default the
+      # desktop voice conversation to "auto" live speech-to-speech selection;
+      # the 1.1.3 migration pins existing homes to chained, so the declarative
+      # settings carry that choice.
+      voice.voice_chat_mode = "chained";
 
       # Telegram — requires a bot token of its own.
       # Set TELEGRAM_BOT_TOKEN in agent-env to this agent's bot token.
