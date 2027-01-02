@@ -888,17 +888,12 @@
     };
 
     nix-hermes-agent = {
-      url = "github:NousResearch/hermes-agent/v1.0.0";
+      url = "github:NousResearch/hermes-agent/v1.1.3";
       inputs.nixpkgs.follows = "nixpkgs-unstable";
-    };
-
-    hermes-webui = {
-      url = "github:nesquena/hermes-webui/v0.52.492";
-      inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
-  outputs = inputs@{ self, nixpkgs, nixpkgs-unstable, home-manager, disko, sops-nix, nix-flatpak, plasma-manager, nix-hermes-agent, hermes-webui, ... }:
+  outputs = inputs@{ self, nixpkgs, nixpkgs-unstable, home-manager, disko, sops-nix, nix-flatpak, plasma-manager, nix-hermes-agent, ... }:
   let
     # Modules shared by every NixOS host: sops secret wiring, the home-manager
     # NixOS module, and the common home-manager settings. Each host appends its
@@ -1282,7 +1277,6 @@
           })
         ]; }
         ./hosts/nxc/hermes
-        hermes-webui.nixosModules.default
       ];
     };
 
